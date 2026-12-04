@@ -231,7 +231,8 @@ jobs:
       - name: Publish to npm
         run: |
           set -euo pipefail
-          npm publish "$TARBALL" --access public --ignore-scripts --registry="$REGISTRY"
+          # npm treats an unprefixed dist/file.tgz as GitHub shorthand.
+          npm publish "$(realpath -- "$TARBALL")" --access public --ignore-scripts --registry="$REGISTRY"
 
       - name: Verify registry readback
         run: |

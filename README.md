@@ -2,7 +2,9 @@
 
 A read-only [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) sidebar for browsing Hindsight memories, source documents, synthesized pages, and DSH workspace instructions.
 
-There is no npm release yet. From a checkout, run `npm pack --ignore-scripts` and pass the resulting `.tgz` file's absolute path to `dsh plugin --profile web add`.
+```sh
+dsh plugin --profile web add dsh-memory-viewer
+```
 
 Restart DSH and refresh the page. Open **Memory viewer → Settings** to set the Hindsight URL, token, and default bank if needed. Workspace instructions do not require Hindsight.
 

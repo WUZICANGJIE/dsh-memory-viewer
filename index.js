@@ -1,0 +1,832 @@
+/**
+ * Memory viewer — Host half.
+ *
+ * A read-only, same-origin route family for the browser panel: it proxies the
+ * Hindsight HTTP API and lists the AGENTS.md-style workspace instruction files
+ * dsh loads into a session. Two rules shape this module:
+ *
+ * 1. The Hindsight bearer token never leaves this process. The browser asks for
+ *    a route, the Host attaches `Authorization` and forwards it.
+ * 2. DSH admits the request and dispatches exact Fetch routes only to owners.
+ *    This applies to Hindsight, settings and workspace instructions alike.
+ *
+ * Only GET is served: the viewer never writes to a memory bank. Its settings
+ * page writes through DSH's settings and credential services, not these routes;
+ * the volatile Config fields below pick those writes up without a remount.
+ */
+import { createReadStream } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+import { gzip } from 'node:zlib'
+import z from '@deepseek-ai/schemastery'
+
+/** Stable cordis plugin name. */
+export const name = 'memory-viewer'
+
+/** Services required before the routes can mount. */
+export const inject = ['connection']
+
+/** A DSH credential reference: a POSIX shell identifier. */
+const CREDENTIAL_REF = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+/** Credential reference used when the row names none; the same name as the environment override. */
+export const DEFAULT_TOKEN_REF = 'HINDSIGHT_API_TOKEN'
+
+/**
+ * Row configuration. The volatile fields are what the settings page edits: a
+ * save commits them into the running references without remounting the
+ * routes. The token itself never lives here; `apiTokenEnv` names the DSH
+ * credential that holds it.
+ */
+export const Config = z.object({
+  apiUrl: z.string().default('').volatile()
+    .description('Hindsight server URL. Empty follows HINDSIGHT_API_URL, then ~/.hindsight/coding-agent.json.'),
+  apiTokenEnv: z.string().pattern(CREDENTIAL_REF).role('credential-ref').volatile()
+    .description(`DSH credential reference holding the Hindsight API token (default ${DEFAULT_TOKEN_REF}).`),
+  bankId: z.string().default('').volatile()
+    .description('Default bank. Empty follows HINDSIGHT_BANK_ID, then ~/.hindsight/coding-agent.json.'),
+  apiToken: z.string().role('secret')
+    .description('Deprecated plaintext token; store the token in DSH credentials instead.'),
+})
+
+/** Upstream request budget; a hung Hindsight server must not hang the panel. */
+const UPSTREAM_TIMEOUT_MS = 20000
+
+/** The coding-agent config file is re-read at most this often. */
+const CONFIG_TTL_MS = 5000
+
+/** The exact paths this plugin owns. */
+export { ROUTES } from './shared/routes.js'
+import { ROUTES } from './shared/routes.js'
+
+// ---------------------------------------------------------------- settings ---
+
+/** Path of the Hindsight coding-agent config this Host reads. */
+function configPath() {
+  const override = process.env.HINDSIGHT_CONFIG
+  if (typeof override === 'string' && override !== '') return override
+  return join(homedir(), '.hindsight', 'coding-agent.json')
+}
+
+/** One row field: volatile fields arrive as references with `get()`, plain rows as values. */
+function rowValue(config, field) {
+  const entry = config?.[field]
+  const value = entry !== null && typeof entry === 'object' && typeof entry.get === 'function' ? entry.get() : entry
+  return typeof value === 'string' ? value.trim() : ''
+}
+
+/**
+ * Build the settings resolver for one plugin row.
+ *
+ * Server and bank: row config (what the settings page writes), then the
+ * documented environment variables, then `~/.hindsight/coding-agent.json`. The
+ * file is the source of truth the memory engine itself reads, so pointing the
+ * viewer at the same server needs no second configuration.
+ *
+ * Token: the DSH credential named by `apiTokenEnv` (stored value, then the
+ * launch environment, as the credential service orders them), then a legacy
+ * plaintext `apiToken` row field, then the file. It is resolved per request,
+ * so a token saved from the settings page applies to the next request.
+ *
+ * @param config - the Loader row config (may be empty).
+ * @param getCredentials - the DSH credential service when this composition has one.
+ * @returns a function resolving `{apiUrl, apiToken, bankId, tokenRef, sources}`.
+ */
+function createSettingsReader(config, getCredentials) {
+  let cachedAt = 0
+  let cached = null
+
+  // One read per TTL window, shared by every request that lands inside it —
+  // including a missing or broken file, which would otherwise be re-read per request.
+  const readFileConfig = () => {
+    const now = Date.now()
+    if (cached !== null && now - cachedAt < CONFIG_TTL_MS) return cached
+    cachedAt = now
+    cached = readFile(configPath(), 'utf8').then(
+      (text) => {
+        const value = JSON.parse(text)
+        return value !== null && typeof value === 'object' && Array.isArray(value) === false ? value : null
+      },
+    ).catch(() => null)
+    return cached
+  }
+
+  /**
+   * Server and bank with the layer that supplied each. `withRow: false` shows
+   * what an emptied settings field falls back to.
+   * @param {Record<string, any> | null} file
+   * @param {boolean} withRow
+   */
+  const locate = (file, withRow) => {
+    /** @returns {{value: string, source: string} | null} */
+    const pick = (field, envName) => {
+      const fromRow = withRow ? rowValue(config, field) : ''
+      if (fromRow !== '') return { value: fromRow, source: 'settings' }
+      const fromEnv = process.env[envName]
+      if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env' }
+      const fromFile = file?.[field]
+      if (typeof fromFile === 'string' && fromFile !== '') return { value: fromFile, source: 'file' }
+      return null
+    }
+    let apiUrl = pick('apiUrl', 'HINDSIGHT_API_URL')
+    if (apiUrl === null && file?.serverMode === 'daemon') {
+      apiUrl = { value: `http://127.0.0.1:${typeof file.apiPort === 'number' ? file.apiPort : 9077}`, source: 'file' }
+    }
+    apiUrl ??= { value: 'http://localhost:8888', source: 'default' }
+    return {
+      apiUrl: { value: apiUrl.value.replace(/\/+$/, ''), source: apiUrl.source },
+      bankId: pick('bankId', 'HINDSIGHT_BANK_ID') ?? { value: 'default', source: 'default' },
+    }
+  }
+
+  const tokenRef = () => {
+    const ref = rowValue(config, 'apiTokenEnv')
+    return CREDENTIAL_REF.test(ref) ? ref : DEFAULT_TOKEN_REF
+  }
+
+  /**
+   * The token and its layer. A failing credential provider falls through to
+   * the next layer: the viewer only reads, and the page reports the source.
+   * @param {Record<string, any> | null} file
+   * @param {string} ref
+   */
+  const resolveToken = async (file, ref) => {
+    const credentials = getCredentials()
+    if (credentials !== undefined) {
+      try {
+        const hit = await credentials.resolve(ref)
+        if (typeof hit?.value === 'string' && hit.value !== '') {
+          return { value: hit.value, source: 'credential', detail: typeof hit.source === 'string' ? hit.source : null }
+        }
+      } catch {
+        // The legacy and file layers still apply.
+      }
+    } else {
+      const fromEnv = process.env[ref]
+      if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env', detail: null }
+    }
+    const legacy = rowValue(config, 'apiToken')
+    if (legacy !== '') return { value: legacy, source: 'config', detail: null }
+    const fromFile = file?.apiToken
+    if (typeof fromFile === 'string' && fromFile !== '') return { value: fromFile, source: 'file', detail: null }
+    return { value: '', source: 'none', detail: null }
+  }
+
+  const read = async () => {
+    const file = await readFileConfig()
+    const { apiUrl, bankId } = locate(file, true)
+    const ref = tokenRef()
+    const token = await resolveToken(file, ref)
+    return {
+      apiUrl: apiUrl.value,
+      apiToken: token.value,
+      bankId: bankId.value,
+      tokenRef: ref,
+      sources: { apiUrl: apiUrl.source, bankId: bankId.source, apiToken: token.source, apiTokenDetail: token.detail },
+    }
+  }
+
+  /** What the settings page shows from this request's resolved settings.
+   * @param {Awaited<ReturnType<typeof read>>} effective
+   */
+  const describe = async (effective) => {
+    const file = await readFileConfig()
+    const fallback = locate(file, false)
+    return {
+      values: { apiUrl: rowValue(config, 'apiUrl'), apiTokenEnv: rowValue(config, 'apiTokenEnv'), bankId: rowValue(config, 'bankId') },
+      effective: { apiUrl: effective.apiUrl, bankId: effective.bankId, tokenRef: effective.tokenRef, sources: effective.sources },
+      fallback: { apiUrl: fallback.apiUrl, bankId: fallback.bankId },
+      legacyToken: rowValue(config, 'apiToken') !== '',
+      configFile: { path: tildePath(configPath()), found: file !== null },
+    }
+  }
+  return Object.assign(read, { describe })
+}
+
+// ------------------------------------------------------------------- upstream ---
+
+/** A header value Node's fetch accepts: visible Latin-1 and inner spaces, no control characters. */
+const HEADER_SAFE = /^[!-~\u0080-ÿ](?:[ -~\u0080-ÿ]*[!-~\u0080-ÿ])?$/
+
+/**
+ * Remove a secret from text bound for the browser. Transport errors quote the
+ * header value they rejected, and a misbehaving server may echo the request.
+ * @param {unknown} text
+ * @param {string} secret
+ */
+function redact(text, secret) {
+  const value = typeof text === 'string' ? text : String(text)
+  return secret === '' ? value : value.split(secret).join('[redacted]')
+}
+
+/**
+ * One upstream GET against Hindsight.
+ * @returns `{status, body}`; a transport failure becomes 502 with a message.
+ */
+async function apiGet(settings, pathAndQuery, signal) {
+  const url = `${settings.apiUrl}${pathAndQuery}`
+  const headers = { accept: 'application/json' }
+  if (settings.apiToken !== '') {
+    // Refuse before fetch, whose error message would quote the whole header.
+    if (!HEADER_SAFE.test(settings.apiToken)) {
+      return { status: 502, body: { error: 'the Hindsight API token contains characters that cannot be sent in an HTTP header', code: 'token' } }
+    }
+    headers.authorization = `Bearer ${settings.apiToken}`
+  }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, { headers, signal: AbortSignal.any([controller.signal, signal]) })
+    const text = await response.text()
+    let body = null
+    if (text !== '') {
+      try {
+        body = JSON.parse(text)
+      } catch {
+        return { status: 502, body: { error: 'Hindsight returned an invalid JSON response' } }
+      }
+    }
+    if (response.ok === false) {
+      const detail = typeof body?.detail === 'string' ? body.detail : typeof body?.error === 'string' ? body.error : `Hindsight answered ${response.status}`
+      return { status: response.status, body: { error: redact(detail, settings.apiToken) } }
+    }
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      return { status: 502, body: { error: 'Hindsight returned an invalid response object' } }
+    }
+    return { status: 200, body }
+  } catch (error) {
+    const timedOut = error?.name === 'AbortError' && signal.aborted === false
+    const message = timedOut ? `Hindsight did not answer within ${UPSTREAM_TIMEOUT_MS} ms` : `cannot reach Hindsight at ${settings.apiUrl}: ${error?.message ?? String(error)}`
+    return { status: 502, body: { error: redact(message, settings.apiToken), code: timedOut ? 'timeout' : 'unreachable' } }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+// ---------------------------------------------------------------- normalize ---
+
+/** One path component for a bank/memory/document/page id, excluding URL dot segments. */
+function segment(value) {
+  const text = String(value)
+  if (text === '.' || text === '..') throw new RequestError('invalid path component: dot segments are not allowed')
+  return encodeURIComponent(text)
+}
+
+/** Parse an integer query parameter with a floor and a cap. */
+function intParam(params, key, fallback, min, max) {
+  const raw = params.get(key)
+  if (raw === null) return fallback
+  const value = Number.parseInt(raw, 10)
+  if (Number.isFinite(value) === false) return fallback
+  return Math.min(Math.max(value, min), max)
+}
+
+/** One memory, normalized across the list shape (`fact_type`, string entities) and the detail shape (`type`, array entities). */
+function normalizeMemory(item) {
+  if (item === null || typeof item !== 'object') return null
+  const entities = Array.isArray(item.entities)
+    ? item.entities
+    : typeof item.entities === 'string'
+      ? item.entities.split(',').map((part) => part.trim()).filter((part) => part !== '')
+      : []
+  return {
+    id: item.id ?? null,
+    text: item.text ?? '',
+    context: item.context ?? null,
+    factType: item.fact_type ?? item.type ?? null,
+    date: item.date ?? null,
+    documentId: item.document_id ?? null,
+    chunkId: item.chunk_id ?? null,
+    mentionedAt: item.mentioned_at ?? null,
+    occurredStart: item.occurred_start ?? null,
+    occurredEnd: item.occurred_end ?? null,
+    entities,
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    metadata: item.metadata ?? null,
+    proofCount: typeof item.proof_count === 'number' ? item.proof_count : null,
+    state: item.state ?? null,
+    invalidationReason: item.invalidation_reason ?? null,
+    invalidatedAt: item.invalidated_at ?? null,
+    consolidatedAt: item.consolidated_at ?? null,
+    updatedAt: item.updated_at ?? null,
+    sourceMemoryIds: Array.isArray(item.source_memory_ids) ? item.source_memory_ids : [],
+    sourceMemories: Array.isArray(item.source_memories) ? item.source_memories.map(normalizeMemory).filter(Boolean) : [],
+  }
+}
+
+/** One document list item. */
+function normalizeDocument(item) {
+  if (item === null || typeof item !== 'object') return null
+  return {
+    id: item.id ?? null,
+    createdAt: item.created_at ?? null,
+    updatedAt: item.updated_at ?? null,
+    textLength: typeof item.text_length === 'number' ? item.text_length : null,
+    memoryCount: typeof item.memory_unit_count === 'number' ? item.memory_unit_count : null,
+    tags: Array.isArray(item.tags) ? item.tags : [],
+    metadata: item.document_metadata ?? null,
+  }
+}
+
+/** One page tree node. */
+function normalizeNode(node) {
+  if (node === null || typeof node !== 'object') return null
+  return {
+    id: node.id ?? null,
+    kind: node.kind ?? null,
+    name: node.name ?? '',
+    description: node.description ?? null,
+    tags: Array.isArray(node.tags) ? node.tags : [],
+    timestamp: node.timestamp ?? null,
+    isStale: node.is_stale === true,
+    lastRefreshFailedAt: node.last_refresh_failed_at ?? null,
+    trigger: node.trigger ?? null,
+    children: Array.isArray(node.children) ? node.children.map(normalizeNode).filter(Boolean) : [],
+  }
+}
+
+// -------------------------------------------------------------- instructions ---
+
+// Discovery mirrors @deepseek-ai/dsh-agent-instructions with its default row
+// config. That package is not importable from a linked plugin, so its rules are
+// restated here: user-global files, then every candidate from the project root
+// down to the session's working directory, broad to specific.
+
+/** Files over this size are ignored by the loader (its `maxSourceBytes` default). */
+const MAX_INSTRUCTION_BYTES = 1024 * 1024
+
+/** Same-directory candidates in load order: base files, then local overlays. */
+const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.local.md']
+
+/** Entries whose presence marks the project root. */
+const PROJECT_ROOT_MARKERS = ['.git']
+
+/** The two user-global roots: `$DSH_HOME` (or `~/.dsh`) and `$DSH_AGENTS_HOME` (or `~/.agents`). */
+function instructionHomes() {
+  const fromEnv = (key) => {
+    const value = process.env[key]
+    if (typeof value !== 'string' || value.trim() === '') return null
+    if (value === '~') return resolve(homedir())
+    return resolve(value.startsWith('~/') || value.startsWith('~\\') ? join(homedir(), value.slice(2)) : value)
+  }
+  return {
+    dshHome: fromEnv('DSH_HOME') ?? join(homedir(), '.dsh'),
+    agentsHome: fromEnv('DSH_AGENTS_HOME') ?? join(homedir(), '.agents'),
+  }
+}
+
+/** A path under the home directory as `~/…`. */
+function tildePath(path) {
+  const home = homedir()
+  if (path === home) return '~'
+  return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path
+}
+
+/** `stat`, with a missing entry as null; any other failure is thrown, not mistaken for absence. */
+async function statOrNull(path, signal) {
+  signal.throwIfAborted()
+  try {
+    return await stat(path)
+  } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    throw error
+  }
+}
+
+/** The nearest directory at or above `cwd` holding a root marker, else `cwd` itself. */
+async function findProjectRoot(cwd, signal) {
+  for (let dir = cwd; ;) {
+    for (const marker of PROJECT_ROOT_MARKERS) {
+      if (await statOrNull(join(dir, marker), signal) !== null) return dir
+    }
+    const parent = dirname(dir)
+    if (parent === dir) return cwd
+    dir = parent
+  }
+}
+
+/** Directories from `root` down to `cwd`, inclusive. */
+function ancestorChain(root, cwd) {
+  const chain = [cwd]
+  for (let dir = cwd; dir !== root;) {
+    const parent = dirname(dir)
+    if (parent === dir) break
+    dir = parent
+    chain.unshift(dir)
+  }
+  return chain
+}
+
+/** One candidate: null when unavailable; content withheld when the loader would ignore it as too large. */
+async function readCandidate(absolutePath, signal) {
+  try {
+    const info = await statOrNull(absolutePath, signal)
+    signal.throwIfAborted()
+    if (info === null || info.isFile() === false) return null
+    const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
+    if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+    const parts = []
+    let bytes = 0
+    for await (const chunk of createReadStream(absolutePath, { encoding: 'utf8', signal })) {
+      bytes += Buffer.byteLength(chunk, 'utf8')
+      if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+      parts.push(chunk)
+    }
+    return { ...file, content: parts.join(''), tooLarge: false }
+  } catch {
+    signal.throwIfAborted()
+    return null
+  }
+}
+
+/**
+ * The instruction chain a session in `cwd` loads. Within one candidate group
+ * (the two user-global roots, or one project directory) a file whose trimmed
+ * content repeats an earlier one names that file in `duplicateOf`: the loader
+ * renders it only once.
+ * @param {string | null} cwd - absolute working directory, or null for the user-global files alone.
+ * @param {AbortSignal} signal - cancelled when the browser disconnects.
+ */
+async function discoverInstructions(cwd, signal) {
+  const { dshHome, agentsHome } = instructionHomes()
+  const groups = [{ scope: 'user', paths: [join(dshHome, 'AGENTS.md'), join(agentsHome, 'AGENTS.md')], display: tildePath }]
+  const projectRoot = cwd === null ? null : await findProjectRoot(cwd, signal)
+  if (projectRoot !== null) {
+    const display = (path) => relative(projectRoot, path)
+    for (const dir of ancestorChain(projectRoot, cwd)) {
+      groups.push({ scope: 'project', paths: INSTRUCTION_FILES.map((file) => join(dir, file)), display })
+    }
+  }
+  const seen = new Set()
+  const files = []
+  for (const group of groups) {
+    const kept = []
+    for (const path of group.paths) {
+      if (seen.has(path)) continue
+      seen.add(path)
+      const file = await readCandidate(path, signal)
+      if (file === null) continue
+      const displayPath = group.display(path)
+      const trimmed = file.content?.trim()
+      const original = trimmed === undefined ? undefined : kept.find((entry) => entry.trimmed === trimmed)
+      kept.push({ trimmed, displayPath })
+      files.push({ ...file, scope: group.scope, displayPath, duplicateOf: original?.displayPath ?? null })
+    }
+  }
+  return {
+    dshHome: tildePath(dshHome),
+    agentsHome: tildePath(agentsHome),
+    projectRoot: projectRoot === null ? null : tildePath(projectRoot),
+    files,
+  }
+}
+
+/**
+ * Distinct working directories of the live sessions, most recently created
+ * first. Sessions are read without an inject requirement, so a profile without
+ * them still serves the user-global files.
+ * @returns `{cwd, displayPath}` entries; empty when sessions are unavailable.
+ */
+function listSessionDirectories(ctx) {
+  try {
+    const sessions = ctx.get?.('sessions')?.list?.()
+    if (!Array.isArray(sessions)) return []
+    const workingDirectory = ctx.get?.('workingDirectory')
+    const directories = new Set()
+    for (const session of [...sessions].reverse()) {
+      let cwd
+      try {
+        cwd = workingDirectory?.get(session)
+      } catch {
+        cwd = undefined
+      }
+      cwd ??= session?.header?.cwd
+      if (typeof cwd !== 'string' || isAbsolute(cwd) === false) continue
+      directories.add(cwd)
+    }
+    return [...directories].map((cwd) => ({ cwd, displayPath: tildePath(cwd) }))
+  } catch {
+    return []
+  }
+}
+
+// ------------------------------------------------------------------- routing ---
+
+/** Bodies at least this large are gzipped when the browser accepts it. */
+const COMPRESS_MIN_BYTES = 4096
+
+const gzipAsync = promisify(gzip)
+
+/** The carrier still expects a Response when its request signal aborts. */
+function cancelledResponse() {
+  return new Response(null, { status: 499 })
+}
+
+/** DSH forwards the Fetch headers and body bytes directly to the browser. */
+async function jsonResponse(request, status, body) {
+  const headers = {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+    'x-content-type-options': 'nosniff',
+    vary: 'accept-encoding',
+  }
+  if (status === 304) return new Response(null, { status, headers })
+  let bytes = Buffer.from(JSON.stringify(body ?? null))
+  const accepts = request.headers.get('accept-encoding') ?? ''
+  const acceptsGzip = accepts.split(',').some((entry) => {
+    const [encoding, ...parameters] = entry.trim().toLowerCase().split(';')
+    const quality = parameters.find((part) => part.trim().startsWith('q='))
+    return encoding === 'gzip' && (quality === undefined || Number(quality.trim().slice(2)) > 0)
+  })
+  if (bytes.length >= COMPRESS_MIN_BYTES && acceptsGzip) {
+    try {
+      bytes = await gzipAsync(bytes, { level: 5 })
+      headers['content-encoding'] = 'gzip'
+    } catch {
+      // Serve the original bytes if compression fails.
+    }
+    if (request.signal.aborted) return cancelledResponse()
+  }
+  return new Response(bytes, { status, headers: { ...headers, 'content-length': String(bytes.length) } })
+}
+
+/** A 4xx raised while reading the request; becomes its status and message. */
+class RequestError extends Error {
+  constructor(message, status = 400) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** Required id parameter. */
+function requireId(params, key) {
+  const value = params.get(key)
+  if (value === null || value === '') throw new RequestError(`missing required parameter: ${key}`)
+  return value
+}
+
+/** List paging, clamped. */
+function paging(params, fallbackLimit) {
+  return {
+    limit: intParam(params, 'limit', fallbackLimit, 1, 100),
+    offset: intParam(params, 'offset', 0, 0, 1_000_000),
+  }
+}
+
+const bankBase = (bank) => `/v1/default/banks/${segment(bank)}`
+
+/** A list body with normalized items and the paging fields the panel reads. */
+function normalizeList(body, normalize) {
+  requireArray(body.items, 'items')
+  const items = body.items.map((item) => normalize(requireRecord(item)))
+  return {
+    items,
+    total: typeof body?.total === 'number' ? body.total : items.length,
+    limit: typeof body?.limit === 'number' ? body.limit : null,
+    offset: typeof body?.offset === 'number' ? body.offset : null,
+  }
+}
+
+/** Reject contract drift instead of silently displaying an empty bank. */
+function requireArray(value, field) {
+  if (!Array.isArray(value)) throw new Error(`invalid Hindsight response: ${field} must be an array`)
+  return value
+}
+
+function requireRecord(value, idField = 'id') {
+  if (value === null || typeof value !== 'object' || typeof value[idField] !== 'string' || value[idField] === '') {
+    throw new Error(`invalid Hindsight response: missing ${idField}`)
+  }
+  return value
+}
+
+/**
+ * Build every route this plugin owns.
+ * @param readSettings - async settings resolver, with `describe` for the settings page.
+ * @param listDirectories - live session working directories, most recent first.
+ * @param describeOwner - settings namespace and token-credential state, never a value.
+ * @returns the route list for `ctx.connection.fetch.register`.
+ */
+function makeRoutes(readSettings, listDirectories, describeOwner) {
+  const route = (path, handle) => ({
+    path,
+    methods: ['GET'],
+    requestBody: 'buffered',
+    fetch: async (request) => {
+      const { signal } = request
+      let secret = ''
+      try {
+        signal.throwIfAborted()
+        const settings = await readSettings()
+        secret = settings.apiToken
+        signal.throwIfAborted()
+        const params = new URL(request.url).searchParams
+        const bank = params.get('bank') || settings.bankId
+        const outcome = await handle({ params, settings, bank, signal, get: (upstreamPath) => apiGet(settings, upstreamPath, signal) })
+        signal.throwIfAborted()
+        if (outcome.body === null || outcome.body === undefined) {
+          return jsonResponse(request, outcome.status === 200 ? 502 : outcome.status, { error: 'empty response from Hindsight' })
+        }
+        return await jsonResponse(request, outcome.status, outcome.body)
+      } catch (error) {
+        if (signal.aborted) return cancelledResponse()
+        const status = error instanceof RequestError ? error.status : 502
+        return jsonResponse(request, status, { error: redact(error?.message ?? String(error), secret) })
+      }
+    },
+  })
+
+  /** Proxy one upstream GET, normalizing a 200 body with `map`. */
+  const proxy = async (get, upstreamPath, map) => {
+    const outcome = await get(upstreamPath)
+    if (outcome.status !== 200 || outcome.body === null || map === undefined) return outcome
+    return { status: 200, body: map(outcome.body) }
+  }
+
+  return [
+    route(ROUTES.banks, ({ params, settings, get }) => {
+      const { limit, offset } = paging(params, 100)
+      const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
+      const q = params.get('q')
+      if (q !== null && q !== '') query.set('q', q)
+      return proxy(get, `/v1/default/banks?${query}`, (body) => ({
+        ...body,
+        banks: requireArray(body.banks, 'banks').map((bank) => requireRecord(bank, 'bank_id')),
+        defaultBank: settings.bankId,
+      }))
+    }),
+
+    route(ROUTES.overview, async ({ bank, settings, get }) => {
+      const stats = await get(`${bankBase(bank)}/stats?refresh=false`)
+      if (stats.status !== 200) return stats
+      if (typeof stats.body?.total_nodes !== 'number') throw new Error('invalid Hindsight response: missing total_nodes')
+      return {
+        status: 200,
+        body: {
+          bank,
+          apiUrl: settings.apiUrl,
+          stats: stats.body,
+        },
+      }
+    }),
+
+    route(ROUTES.memories, ({ params, bank, get }) => {
+      const query = new URLSearchParams()
+      for (const key of ['state', 'type', 'q', 'tags_match', 'consolidation_state', 'document_id']) {
+        const value = params.get(key)
+        if (value !== null && value !== '') query.set(key, value)
+      }
+      for (const tag of params.getAll('tags')) {
+        if (tag !== '') query.append('tags', tag)
+      }
+      const { limit, offset } = paging(params, 25)
+      query.set('limit', String(limit))
+      query.set('offset', String(offset))
+      return proxy(get, `${bankBase(bank)}/memories/list?${query}`, (body) => normalizeList(body, normalizeMemory))
+    }),
+
+    route(ROUTES.memory, ({ params, bank, get }) => {
+      const id = requireId(params, 'id')
+      return proxy(get, `${bankBase(bank)}/memories/${segment(id)}`, (body) => normalizeMemory(requireRecord(body)))
+    }),
+
+    route(ROUTES.documents, ({ params, bank, get }) => {
+      const query = new URLSearchParams()
+      for (const key of ['q', 'tags_match']) {
+        const value = params.get(key)
+        if (value !== null && value !== '') query.set(key, value)
+      }
+      for (const tag of params.getAll('tags')) {
+        if (tag !== '') query.append('tags', tag)
+      }
+      const { limit, offset } = paging(params, 25)
+      query.set('limit', String(limit))
+      query.set('offset', String(offset))
+      return proxy(get, `${bankBase(bank)}/documents?${query}`, (body) => ({
+        ...normalizeList(body, normalizeDocument),
+        totalIsEstimate: body.total_is_estimate === true,
+      }))
+    }),
+
+    route(ROUTES.document, ({ params, bank, get }) => {
+      const id = requireId(params, 'id')
+      return proxy(get, `${bankBase(bank)}/documents/${segment(id)}`, (body) => ({
+        ...normalizeDocument(requireRecord(body)),
+        originalText: typeof body?.original_text === 'string' ? body.original_text : null,
+        nodesByFactType: body?.nodes_by_fact_type ?? null,
+        retainParams: body?.retain_params ?? null,
+        observationScopes: body?.observation_scopes ?? null,
+      }))
+    }),
+
+    route(ROUTES.chunks, ({ params, bank, get }) => {
+      const id = requireId(params, 'id')
+      const { limit, offset } = paging(params, 25)
+      return get(`${bankBase(bank)}/documents/${segment(id)}/chunks?limit=${limit}&offset=${offset}`)
+    }),
+
+    route(ROUTES.pages, ({ bank, get }) =>
+      proxy(get, `${bankBase(bank)}/pages/tree`, (body) => ({
+        roots: requireArray(body.roots, 'roots').map((node) => normalizeNode(requireRecord(node))),
+      })),
+    ),
+
+    route(ROUTES.page, ({ params, bank, get }) => {
+      const id = requireId(params, 'id')
+      return proxy(get, `${bankBase(bank)}/pages/${segment(id)}`, (page) => ({
+        id: requireRecord(page).id,
+        name: page.name ?? '',
+        description: page.description ?? null,
+        tags: Array.isArray(page.tags) ? page.tags : [],
+        timestamp: page.timestamp ?? null,
+        body: typeof page.body === 'string' ? page.body : null,
+        markdown: typeof page.markdown === 'string' ? page.markdown : null,
+      }))
+    }),
+
+    // Only a live session's directory is accepted, so the browser cannot probe
+    // arbitrary paths; anything else falls back to the most recent session.
+    route(ROUTES.instructions, async ({ params, signal }) => {
+      const directories = listDirectories()
+      const requested = params.get('cwd')
+      const cwd = directories.some((entry) => entry.cwd === requested) ? requested : directories[0]?.cwd ?? null
+      return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal)) } }
+    }),
+
+    // What the settings page needs to draw its fields: the row's own values,
+    // what each empty field falls back to, and where the token comes from.
+    route(ROUTES.settings, async ({ settings }) => {
+      const described = await readSettings.describe(settings)
+      return { status: 200, body: { ...described, ...(await describeOwner(described.effective.tokenRef)) } }
+    }),
+
+    // A read-only probe of the saved connection: one bank-list page.
+    route(ROUTES.check, async ({ settings, get }) => {
+      const outcome = await get('/v1/default/banks?limit=100&offset=0')
+      const base = { apiUrl: settings.apiUrl, bankId: settings.bankId }
+      if (outcome.status !== 200) {
+        const code = outcome.status === 401 || outcome.status === 403 ? 'auth' : typeof outcome.body?.code === 'string' ? outcome.body.code : 'failed'
+        return { status: 200, body: { ...base, ok: false, code, error: outcome.body?.error ?? `Hindsight answered ${outcome.status}` } }
+      }
+      if (!Array.isArray(outcome.body.banks)) return { status: 200, body: { ...base, ok: false, code: 'failed', error: 'invalid Hindsight response: banks must be an array' } }
+      const banks = outcome.body.banks.map((bank) => bank?.bank_id).filter((id) => typeof id === 'string' && id !== '')
+      const total = typeof outcome.body.total === 'number' ? outcome.body.total : banks.length
+      // Absence only proves something when the page held every bank.
+      const bankFound = banks.includes(settings.bankId) ? true : total <= banks.length ? false : null
+      return { status: 200, body: { ...base, ok: true, banks, total, bankFound } }
+    }),
+  ]
+}
+
+// --------------------------------------------------------------------- mount ---
+
+/**
+ * Mount the viewer route family.
+ * @param ctx - Host context carrying the Connection Fetch registry; sessions and credentials are read when present.
+ * @param config - row config; volatile fields are live references.
+ */
+export function apply(ctx, config) {
+  const registry = ctx.connection?.fetch
+  if (typeof registry?.register !== 'function') {
+    throw new Error('memory-viewer requires DSH connection.fetch.register')
+  }
+  const getCredentials = () => {
+    try {
+      const service = ctx.get?.('credentials')
+      return typeof service?.resolve === 'function' ? service : undefined
+    } catch {
+      return undefined
+    }
+  }
+  const readSettings = createSettingsReader(config ?? null, getCredentials)
+  // The settings form addresses this row by its profile entry id, not by the
+  // Include-prefixed fiber id.
+  const namespace = ctx.fiber?.entry?.options?.id || 'memory-viewer'
+
+  /** @param {string} ref */
+  const describeOwner = async (ref) => {
+    let token = { configured: false, writable: false, source: null }
+    const credentials = getCredentials()
+    if (credentials !== undefined && typeof credentials.describe === 'function') {
+      try {
+        const info = await credentials.describe(ref)
+        token = { configured: info?.configured === true, writable: info?.writable === true, source: typeof info?.source === 'string' ? info.source : null }
+      } catch {
+        // Reported as unconfigured and read-only; the page then offers no write.
+      }
+    }
+    return { namespace, credentials: credentials !== undefined, token }
+  }
+
+  // This plugin ships its own settings page; keep the generated form out.
+  ctx.inject?.(['settings'], (child) => {
+    child.effect(() => child.settings.configure({ auto: false }, ctx.fiber), 'memory-viewer: own settings page')
+  })
+
+  // Each registration is an effect of the viewer's Cordis context.
+  for (const route of makeRoutes(readSettings, () => listSessionDirectories(ctx), describeOwner)) {
+    registry.register(route)
+  }
+}

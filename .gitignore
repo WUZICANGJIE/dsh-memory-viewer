@@ -1,0 +1,7 @@
+node_modules/
+*.tgz
+.env
+.env.*
+*.local.json
+test-results/
+coverage/

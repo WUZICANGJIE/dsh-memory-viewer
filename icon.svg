@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" fill="none" role="img" aria-label="Memory viewer">
+  <!-- Drawn on the official plugin-artwork grid: transparent 36px canvas, ~20px glyph, the host's cyan-to-blue ramp. -->
+  <defs>
+    <linearGradient id="hv-a" x1="18" y1="7" x2="18" y2="29" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#54ECE7" />
+      <stop offset="1" stop-color="#658EFF" />
+    </linearGradient>
+  </defs>
+  <g stroke="url(#hv-a)" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+    <ellipse cx="18" cy="11.2" rx="9.6" ry="3.6" />
+    <path d="M8.4 11.2v13.6c0 2 4.3 3.6 9.6 3.6s9.6-1.6 9.6-3.6V11.2" />
+    <path d="M8.4 18c0 2 4.3 3.6 9.6 3.6s9.6-1.6 9.6-3.6" />
+  </g>
+</svg>

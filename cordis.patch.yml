@@ -1,0 +1,7 @@
+# memory-viewer bundle patch: one Host row carrying the read-only route family.
+# The same package also exports `./client`, so the Web profile loads the panel from
+# this single row.
+- insert:
+    - id: memory-viewer
+      name: dsh-memory-viewer
+      config: {}

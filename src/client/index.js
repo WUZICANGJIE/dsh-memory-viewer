@@ -1,0 +1,1517 @@
+import { ROUTES as API } from '../../shared/routes.js'
+import { createDataHooks, createDetailCache } from './data.js'
+import { createPanelPlugin } from './plugin.js'
+import { loadPrimitives, createFallbackUI } from './compatibility.js'
+import { createSettingsPage } from './settings.js'
+
+/** @typedef {import('./types/host.js').Translate} Translate */
+/** @typedef {import('./types/host.js').Tone} Tone */
+/** @typedef {import('react').ReactNode} ReactNode */
+/** @typedef {import('react').RefObject<HTMLDivElement | null>} ScrollRef */
+/** @typedef {import('./types/models.js').Memory} Memory */
+/** @typedef {import('./types/models.js').Document} MemoryDocument */
+/** @typedef {import('./types/models.js').PageNode} PageNode */
+/** @typedef {import('./types/models.js').Page} Page */
+/** @typedef {import('./types/models.js').Handoff} Handoff */
+/** @typedef {import('./types/models.js').InstructionFile} InstructionFile */
+/** @typedef {import('./types/models.js').InstructionSet} InstructionSet */
+
+window.__ModuleLoader__.load({
+  id: 'dsh-memory-viewer',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useState, useEffect, useCallback, useRef, useMemo, memo } = React
+
+    /**
+     * The host's shared UI primitives — the same module the built-in Plugins and
+     * Schedule pages are drawn with, so this panel's controls, icons, tags and
+     * markdown match them exactly.
+     */
+    const primitives = loadPrimitives(require)
+    const fallback = createFallbackUI(React)
+    if (primitives === null) return createPanelPlugin(React, fallback.Icon, fallback.Page)
+    const P = primitives
+
+    /** Rows per page for both list views. */
+    const PAGE_SIZE = 25
+    /** Typing pause before a search query reaches the server. */
+    const SEARCH_DEBOUNCE_MS = 300
+    /** localStorage key for the remembered bank. */
+    const BANK_STORAGE_KEY = 'dsh-memory-viewer.bank'
+    /** localStorage key for the configured default bank last seen by this browser. */
+    const DEFAULT_BANK_STORAGE_KEY = 'dsh-memory-viewer.defaultBank'
+    /** Source text longer than this is collapsed until asked for. */
+    const SOURCE_PREVIEW_CHARS = 4000
+
+    /** Tab ids in display order. */
+    const TABS = ['memories', 'documents', 'pages', 'instructions']
+    /** Tabs that read a Hindsight bank; the others work without one. */
+    const BANK_TABS = new Set(['memories', 'documents', 'pages'])
+
+    // ------------------------------------------------------------------ api ---
+
+    const { useApi, useDebounced, usePaging, usePageBounds } = createDataHooks(React)
+
+    /** Scroll an element (if mounted) back to its top.
+     * @param {ScrollRef} ref
+     */
+    function scrollTop(ref) {
+      const element = ref.current
+      if (element !== null && element !== undefined) element.scrollTop = 0
+    }
+
+    /** @param {string} key */
+    function readStored(key) {
+      try {
+        const value = window.localStorage.getItem(key)
+        return typeof value === 'string' && value !== '' ? value : null
+      } catch {
+        return null
+      }
+    }
+
+    /** @param {string} key @param {string | null} value */
+    function store(key, value) {
+      try {
+        if (value === null) window.localStorage.removeItem(key)
+        else window.localStorage.setItem(key, value)
+      } catch {
+        // Storage may be unavailable; the selector still works.
+      }
+    }
+
+    const readStoredBank = () => readStored(BANK_STORAGE_KEY)
+    /** @param {string | null} value */
+    const storeBank = (value) => store(BANK_STORAGE_KEY, value)
+
+    // -------------------------------------------------------------- formats ---
+
+    const dateFormats = new Map()
+
+    /** A cached Intl formatter: constructing one per row is the slow part of toLocaleString.
+     * @param {string} kind
+     */
+    function dateFormat(kind) {
+      let format = dateFormats.get(kind)
+      if (format === undefined) {
+        /** @type {Intl.DateTimeFormatOptions} */
+        const options =
+          kind === 'full'
+            ? { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }
+            : kind === 'short'
+              ? { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }
+              : { year: 'numeric', month: 'short', day: 'numeric' }
+        format = new Intl.DateTimeFormat(undefined, options)
+        dateFormats.set(kind, format)
+      }
+      return format
+    }
+
+    /** @param {unknown} value */
+    function parseTime(value) {
+      if (typeof value !== 'string' || value === '') return null
+      const date = new Date(value)
+      return Number.isNaN(date.getTime()) ? null : date
+    }
+
+    /** Full local date-time, or an em dash for a missing value.
+     * @param {unknown} value
+     */
+    function formatTime(value) {
+      if (typeof value !== 'string' || value === '') return '—'
+      const date = parseTime(value)
+      return date === null ? value : dateFormat('full').format(date)
+    }
+
+    /** Compact date-time for list rows: the year only when it is not this one.
+     * @param {unknown} value
+     */
+    function formatShortTime(value) {
+      if (typeof value !== 'string' || value === '') return '—'
+      const date = parseTime(value)
+      if (date === null) return value
+      return dateFormat(date.getFullYear() === new Date().getFullYear() ? 'short' : 'date').format(date)
+    }
+
+    /** Grouped integer, or an em dash.
+     * @param {unknown} value
+     */
+    function formatCount(value) {
+      if (typeof value !== 'number' || Number.isFinite(value) === false) return '—'
+      return value.toLocaleString()
+    }
+
+    /** A byte count in B, KB or MB.
+     * @param {unknown} value
+     */
+    function formatBytes(value) {
+      if (typeof value !== 'number' || Number.isFinite(value) === false) return '—'
+      if (value < 1024) return `${value} B`
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+      return `${(value / 1024 / 1024).toFixed(1)} MB`
+    }
+
+    /** A short type badge label through the locale dictionary.
+     * @param {Translate} t
+     * @param {string | null} type
+     */
+    function typeLabel(t, type) {
+      if (typeof type !== 'string' || type === '') return null
+      const key = `kind.${type}`
+      const label = t(key)
+      return label === key ? type : label
+    }
+
+    /** Tag tone per fact type, from the host's Tag palette.
+     * @type {Record<string, Tone>}
+     */
+    const TYPE_TONE = { world: 'success', experience: 'info', observation: 'warning' }
+
+    // ---------------------------------------------------------------- styles ---
+
+    // Geometry, type scale and tokens follow the built-in Schedule and Plugins
+    // pages: a 960px scrolling list column with its heading, an optional 47%
+    // detail panel, 12px-radius rows, .5px hairlines and the host focus ring.
+
+
+    // ---------------------------------------------------------------- icons ---
+
+    /** Host glyph names by role, all from the primitives icon set.
+     * @type {Record<string, Extract<keyof import('./types/host.js').Primitives, `Icon${string}`>>}
+     */
+    const GLYPHS = {
+      refresh: 'IconRefreshOutlineRegular',
+      prev: 'IconChevronLeftOutlineRegular',
+      next: 'IconChevronRightOutlineRegular',
+      close: 'IconCloseOutlineRegular',
+      search: 'IconSearchOutlineRegular',
+      folder: 'IconFolderCloseRegular',
+      memory: 'IconDatabaseOutlineRegular',
+      document: 'IconDeliverDocRegular',
+      page: 'IconListPenOutlineRegular',
+      warning: 'IconWarningOutlineRegular',
+      settings: 'IconSettingsOutlineRegular',
+    }
+
+    /** One host glyph in currentColor.
+     * @param {{name: string, size?: number, className?: string}} props
+     */
+    function Glyph({ name, size, className }) {
+      const Component = P[GLYPHS[name]]
+      return typeof Component === 'function' ? h(Component, { size: size ?? 16, className }) : null
+    }
+
+    /**
+     * The Plugins page's 28px icon button: host tooltip below it, and while
+     * `busy` the glyph becomes the host's ongoing dot and the button disables.
+     * @param {{icon: string, label: string, onClick: () => void, disabled?: boolean, busy?: boolean}} props
+     */
+    function IconButton({ icon, label, onClick, disabled, busy }) {
+      return h(
+        P.Tooltip,
+        { label, delayMs: 500, focusDelayMs: 500, side: 'bottom', portal: true, disabled: disabled || busy },
+        h(
+          'button',
+          { type: 'button', className: 'hv-iconButton', 'aria-label': label, 'aria-busy': busy === true ? true : undefined, onClick, disabled: disabled || busy },
+          h('span', { className: 'hv-iconWrap', 'aria-hidden': true }, busy ? h(P.StateDot, { state: 'ongoing', size: 18 }) : h(Glyph, { name: icon })),
+        ),
+      )
+    }
+
+    /**
+     * A select in the host's form: the primitives Menu in check-selection mode,
+     * anchored to a ghost button showing the current choice (as the plugin
+     * market's source and sort pickers).
+     * @param {{label: string, value: string, items: import('./types/host.js').MenuItem[], onChange: (id: string) => void, disabled?: boolean}} props
+     */
+    function Dropdown({ label, value, items, onChange, disabled }) {
+      const [open, setOpen] = useState(false)
+      const current = items.find((item) => item.id === value)
+      return h(P.Menu, {
+        open,
+        onClose: () => setOpen(false),
+        portal: true,
+        autoFocus: true,
+        align: 'end',
+        selectedId: value,
+        items,
+        onSelect: (id) => {
+          setOpen(false)
+          if (id !== value) onChange(id)
+        },
+        anchor: h(
+          P.Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            className: 'hv-menuButton',
+            disabled,
+            title: label,
+            'aria-label': label,
+            'aria-haspopup': 'menu',
+            'aria-expanded': open,
+            onClick: () => setOpen((value) => !value),
+          },
+          h('span', null, current?.short ?? current?.label ?? value),
+          h(P.IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true }),
+        ),
+      })
+    }
+
+    // ------------------------------------------------------------ fragments ---
+
+    /** Whether a value is text worth a section: a string with something besides whitespace.
+     * @param {unknown} value
+     * @returns {value is string}
+     */
+    function hasText(value) {
+      return typeof value === 'string' && value.trim() !== ''
+    }
+
+    /** Whether a value is a JSON object or array with at least one entry.
+     * @param {unknown} value
+     */
+    function hasEntries(value) {
+      return value !== null && typeof value === 'object' && Object.keys(value).length > 0
+    }
+
+    /** One tag for a fact type, in its tone.
+     * @param {{type: string | null, t: Translate}} props
+     */
+    function TypeTag({ type, t }) {
+      const label = typeLabel(t, type)
+      if (label === null) return null
+      return h(P.Tag, { tone: TYPE_TONE[type ?? ''] ?? 'neutral' }, label)
+    }
+
+    /** Metadata parts joined with the host's " · " separator; empty parts drop out.
+     * @param {{parts: ReactNode[]}} props
+     */
+    function Meta({ parts }) {
+      return h(
+        'span',
+        null,
+        parts
+          .filter((part) => part !== null && part !== undefined && part !== '' && part !== false)
+          .map((part, index) => h('span', { key: index, className: 'hv-meta' }, part)),
+      )
+    }
+
+    /** A compact timestamp with the full value on hover.
+     * @param {{value: string | null | undefined}} props
+     */
+    function Time({ value }) {
+      if (typeof value !== 'string' || value === '') return null
+      return h('time', { dateTime: value, title: formatTime(value) }, formatShortTime(value))
+    }
+
+    /** Tag list for a detail card.
+     * @param {{values: string[], tone?: Tone}} props
+     */
+    function Chips({ values, tone }) {
+      return h(
+        'div',
+        { className: 'hv-chips' },
+        values.map((value) => h(P.Tag, { key: value, tone: tone ?? 'outline' }, value)),
+      )
+    }
+
+    /** A titled card in the Schedule detail style; renders nothing for empty content.
+     * @param {{title: string, rows?: boolean, children?: ReactNode}} props
+     */
+    function Card({ title, rows, children }) {
+      if (children === null || children === undefined || children === false) return null
+      return h(
+        'section',
+        { className: 'hv-card' },
+        h('h3', { className: 'hv-cardTitle' }, title),
+        h('div', { className: `hv-cardBody${rows === true ? ' hv-cardBody-rows' : ''}` }, children),
+      )
+    }
+
+    /** Key/value rows inside a card, from ordered [key, value, mono?] triples.
+     * @param {{title: string, pairs: [string, ReactNode, boolean?][]}} props
+     */
+    function KeyValues({ title, pairs }) {
+      const rows = pairs.filter(([, value]) => value !== null && value !== undefined && value !== '' && value !== '—')
+      if (rows.length === 0) return null
+      return h(
+        Card,
+        { title, rows: true },
+        rows.map(([key, value, mono]) =>
+          h(
+            'div',
+            { key, className: 'hv-kvRow' },
+            h('span', { className: 'hv-kvLabel' }, key),
+            h('span', { className: `hv-kvValue${mono === true ? ' hv-kvValue-mono' : ''}` }, value),
+          ),
+        ),
+      )
+    }
+
+    /** Pretty JSON for an object value inside a card, or nothing.
+     * @param {{title: string, value: unknown}} props
+     */
+    function JsonCard({ title, value }) {
+      const text = useMemo(() => (hasEntries(value) ? JSON.stringify(value, null, 2) : null), [value])
+      if (text === null) return null
+      return h('section', { className: 'hv-card' }, h('h3', { className: 'hv-cardTitle' }, title), h('pre', { className: 'hv-code' }, text))
+    }
+
+    /** Paging controls under a list.
+     * @param {{total: number, offset: number, count: number, onOffset: (offset: number) => void, disabled: boolean, t: Translate}} props
+     */
+    function Pager({ total, offset, count, onOffset, disabled, t }) {
+      if (typeof total !== 'number' || (total <= PAGE_SIZE && offset === 0)) return null
+      const from = count === 0 ? 0 : offset + 1
+      const to = offset + count
+      return h(
+        'nav',
+        { className: 'hv-pager' },
+        h(
+          P.Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            disabled: disabled || offset <= 0,
+            onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
+            title: t('page.prev'),
+            'aria-label': t('page.prev'),
+          },
+          h(Glyph, { name: 'prev' }),
+        ),
+        h('span', { 'aria-live': 'polite' }, t('page.range', { from: formatCount(from), to: formatCount(to), total: formatCount(total) })),
+        h(
+          P.Button,
+          {
+            variant: 'ghost',
+            size: 'sm',
+            disabled: disabled || offset + count >= total,
+            onClick: () => onOffset(offset + PAGE_SIZE),
+            title: t('page.next'),
+            'aria-label': t('page.next'),
+          },
+          h(Glyph, { name: 'next' }),
+        ),
+      )
+    }
+
+    /** A failure line with a retry action, as on the Plugins page.
+     * @param {{message: string, onRetry?: () => void, onSettings?: (() => void) | null, t: Translate}} props
+     */
+    function Failure({ message, onRetry, onSettings, t }) {
+      return h(
+        'div',
+        { className: 'hv-failure', role: 'alert' },
+        h('span', null, t('state.error', { message })),
+        onRetry === undefined
+          ? null
+          : h(P.Button, { variant: 'outline', size: 'sm', onClick: onRetry, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.retry')),
+        onSettings ? h(P.Button, { variant: 'ghost', size: 'sm', onClick: onSettings }, t('action.openSettings')) : null,
+      )
+    }
+
+    /** A centered empty state with the section glyph.
+     * @param {{glyph: string, text: string, action?: ReactNode}} props
+     */
+    function Empty({ glyph, text, action }) {
+      return h(
+        'div',
+        { className: 'hv-empty' },
+        h('span', { className: 'hv-emptyGlyph' }, h(Glyph, { name: glyph, size: 24 })),
+        h('p', null, text),
+        action === undefined ? null : h('div', { className: 'hv-emptyAction' }, action),
+      )
+    }
+
+    /** The search box in the Schedule style: host Input, search glyph, clear button.
+     * @param {{value: string, onChange: (value: string) => void, placeholder: string, t: Translate}} props
+     */
+    function SearchField({ value, onChange, placeholder, t }) {
+      return h(
+        'div',
+        { className: 'hv-searchField' },
+        h(P.Input, {
+          type: 'search',
+          icon: h(Glyph, { name: 'search', size: 14 }),
+          placeholder,
+          'aria-label': placeholder,
+          value,
+          onChange: (event) => onChange(event.target.value),
+        }),
+        value === '' ? null : h(IconButton, { icon: 'close', label: t('action.clearSearch'), onClick: () => onChange('') }),
+      )
+    }
+
+    /**
+     * The list column body for one request: failure, empty, or rows, followed
+     * by the pager. A first load renders nothing until it lands — the local
+     * server answers in milliseconds, so a placeholder would only flash.
+     * @param {{request: import('./data.js').Result, hasRows: boolean, empty: ReactNode, onRetry: () => void, pager?: ReactNode, children?: ReactNode, t: Translate}} props
+     */
+    function ListBody({ request, hasRows, empty, onRetry, pager, children, t }) {
+      return h(
+        'div',
+        { className: request.loading && hasRows ? 'hv-busy' : undefined, 'aria-busy': request.loading ? 'true' : 'false' },
+        request.error === null ? null : h(Failure, { message: request.error, onRetry, t }),
+        request.loading === false && request.error === null && hasRows === false ? empty : null,
+        hasRows ? h('div', { className: 'hv-rows' }, children) : null,
+        pager,
+      )
+    }
+
+    /**
+     * One tab's page: the scrolling list column (shared heading on top) and,
+     * while something is selected, the detail panel beside it.
+     * @param {{header: ReactNode, listRef?: ScrollRef, detail: ReactNode, children?: ReactNode}} props
+     */
+    function SplitPage({ header, listRef, detail, children }) {
+      return h(
+        'div',
+        { className: `hv-split${detail === null ? '' : ' hv-hasDetail'}` },
+        h(
+          'div',
+          { className: 'hv-listPane' },
+          h('div', { className: 'hv-pageScroll', ref: listRef }, h('div', { className: 'hv-pageContent' }, header, children)),
+        ),
+        detail,
+      )
+    }
+
+    /** The detail panel: a 44px bar with its kind and a close button, then the scroll.
+     * @param {{label: string, onClose: () => void, scrollRef: ScrollRef, children?: ReactNode, t: Translate}} props
+     */
+    function DetailPanel({ label, onClose, scrollRef, children, t }) {
+      return h(
+        'aside',
+        { className: 'hv-detail', 'aria-label': label },
+        h('div', { className: 'hv-detailBar' }, h('span', null, label), h(IconButton, { icon: 'close', label: t('action.close'), onClick: onClose })),
+        h('div', { className: 'hv-detailScroll', ref: scrollRef }, children),
+      )
+    }
+
+    /** The open detail owns its request so closing it releases the uncached response.
+     * @param {import('./types/ui.js').DetailProps} props
+     */
+    function DetailBody({ kind, bank, id, reload, cache, active, onBusy, render, t }) {
+      const path = API[kind]
+      const request = useApi(path, { bank, id }, { reload, cache, active })
+      useBusyStatus(path, active, request.loading, onBusy)
+      if (request.error !== null) return h(Failure, { message: request.error, t })
+      if (request.current === false || request.data === null) return null
+      return render(request.data)
+    }
+
+    /** Snap a scroll container back to its top whenever `dependency` changes.
+     * @param {unknown} dependency
+     */
+    function useScrollReset(dependency) {
+      const ref = useRef(/** @type {HTMLDivElement | null} */ (null))
+      useEffect(() => {
+        scrollTop(ref)
+      }, [dependency])
+      return ref
+    }
+
+    /** Apply a request object handed over from another tab exactly once.
+     * @param {Handoff | null} request
+     * @param {(request: Handoff) => void} apply
+     */
+    function useHandoff(request, apply) {
+      const seen = useRef(request)
+      useEffect(() => {
+        if (request === null || request === undefined || request === seen.current) return
+        seen.current = request
+        apply(request)
+      }, [request])
+    }
+
+    // --------------------------------------------------------------- detail ---
+
+    /** Full memory detail, including provenance links.
+     * @param {{memory: Memory, onOpenDocument: (id: string) => void, onOpenMemory: (id: string) => void, t: Translate}} props
+     */
+    function MemoryDetail({ memory, onOpenDocument, onOpenMemory, t }) {
+      const documentId = memory.documentId
+      return h(
+        'article',
+        null,
+        h(
+          'div',
+          { className: 'hv-detailMeta' },
+          h(TypeTag, { type: memory.factType, t }),
+          memory.state !== null && memory.state !== 'valid' ? h(P.Tag, { tone: 'danger' }, memory.state) : null,
+          typeof memory.proofCount === 'number' && memory.proofCount > 1 ? h(P.Tag, { tone: 'neutral' }, `×${memory.proofCount}`) : null,
+          h(Time, { value: memory.mentionedAt ?? memory.date }),
+        ),
+        h('p', { className: 'hv-prose' }, memory.text),
+        h(Card, { title: t('detail.context') }, hasText(memory.context) ? h('p', { className: 'hv-prose' }, memory.context) : null),
+        h(Card, { title: t('detail.invalidation') }, hasText(memory.invalidationReason) ? h('p', { className: 'hv-prose' }, memory.invalidationReason) : null),
+        h(Card, { title: t('detail.entities') }, memory.entities.length === 0 ? null : h(Chips, { values: memory.entities, tone: 'neutral' })),
+        h(Card, { title: t('detail.tags') }, memory.tags.length === 0 ? null : h(Chips, { values: memory.tags })),
+        h(
+          Card,
+          { title: t('detail.document'), rows: true },
+          documentId === null
+            ? null
+            : h(
+                'div',
+                { className: 'hv-kvRow' },
+                h('span', { className: 'hv-kvValue hv-kvValue-mono', style: { textAlign: 'left' } }, documentId),
+                h(
+                  P.Button,
+                  { variant: 'outline', size: 'sm', onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: 'document', size: 14 }) },
+                  t('action.openDocument'),
+                ),
+              ),
+        ),
+        h(
+          Card,
+          { title: t('detail.sourceMemories') },
+          memory.sourceMemories.length === 0
+            ? memory.sourceMemoryIds.length === 0
+              ? null
+              : h(
+                  'div',
+                  { className: 'hv-sourceIds' },
+                  memory.sourceMemoryIds.map((id) => h(P.Pill, { key: id, title: id, onClick: () => onOpenMemory(id) }, h('code', null, id.slice(0, 8)))),
+                )
+            : memory.sourceMemories.map((source) =>
+                h(
+                  'div',
+                  { key: source.id, className: 'hv-source' },
+                  h('div', { className: 'hv-detailMeta' }, h(TypeTag, { type: source.factType, t }), h(Time, { value: source.mentionedAt ?? source.date })),
+                  h('p', { className: 'hv-prose' }, source.text),
+                ),
+              ),
+        ),
+        h(JsonCard, { title: t('detail.metadata'), value: memory.metadata }),
+        h(KeyValues, {
+          title: t('detail.details'),
+          pairs: [
+            [t('detail.state'), memory.state],
+            [t('detail.mentioned'), memory.mentionedAt === null ? null : formatTime(memory.mentionedAt)],
+            [
+              t('detail.occurred'),
+              memory.occurredStart === null && memory.occurredEnd === null ? null : `${formatTime(memory.occurredStart)} → ${formatTime(memory.occurredEnd)}`,
+            ],
+            [t('detail.consolidated'), memory.consolidatedAt === null ? null : formatTime(memory.consolidatedAt)],
+            [t('detail.chunk'), memory.chunkId, true],
+            [t('detail.id'), memory.id, true],
+          ],
+        }),
+      )
+    }
+
+    // ---------------------------------------------------------- memories tab ---
+
+    const MemoryRow = memo(/** @param {{item: Memory, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */ function MemoryRow({ item, selected, onOpen, t }) {
+      const tags = item.tags.length === 0 ? null : item.tags.length > 2 ? `${item.tags.slice(0, 2).join(', ')} +${item.tags.length - 2}` : item.tags.join(', ')
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: `hv-row${selected ? ' hv-rowSelected' : ''}`,
+          'aria-current': selected ? 'true' : undefined,
+          onClick: () => onOpen(item.id),
+        },
+        h(
+          'span',
+          { className: 'hv-rowContent' },
+          h('span', { className: 'hv-rowText' }, item.text),
+          h('span', { className: 'hv-rowSummary' }, h(TypeTag, { type: item.factType, t }), h(Meta, { parts: [h(Time, { value: item.mentionedAt ?? item.date }), hasText(item.context) ? item.context : null, tags] })),
+        ),
+      )
+    })
+
+    const TYPE_FILTERS = ['', 'world', 'experience', 'observation']
+
+    /** The memories tab: search, filters, paged list, detail.
+     * @param {import('./types/ui.js').MemoriesProps} props
+     */
+    function MemoriesTab({ header, bank, t, reload, cache, active, onBusy, openDocument, docRequest }) {
+      const [query, setQuery] = useState('')
+      const [stateFilter, setStateFilter] = useState('valid')
+      const [type, setType] = useState('')
+      const [docFilter, setDocFilter] = useState(() => (typeof docRequest?.id === 'string' && docRequest.id !== '' ? docRequest.id : null))
+      const [selectedId, setSelectedId] = useState(/** @type {string | null} */ (null))
+      const [retry, setRetry] = useState(0)
+      const listRef = useRef(/** @type {HTMLDivElement | null} */ (null))
+      const detailRef = useScrollReset(selectedId)
+
+      // A document in the Documents tab may ask for its own memories: show them
+      // unfiltered otherwise, as if the tab had just been opened.
+      useHandoff(docRequest, (request) => {
+        setDocFilter(request.id)
+        setQuery('')
+        setType('')
+        setStateFilter('valid')
+        setSelectedId(null)
+        scrollTop(listRef)
+      })
+
+      // Clearing the box applies at once; typing waits for a pause.
+      const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS)
+      const q = query.trim() === '' ? '' : debounced
+      const [offset, setOffset] = usePaging(`${q}\u0000${stateFilter}\u0000${type}\u0000${docFilter ?? ''}`)
+
+      const list = useApi(
+        API.memories,
+        {
+          bank,
+          q,
+          state: stateFilter === '' ? undefined : stateFilter,
+          type: type === '' ? undefined : type,
+          document_id: docFilter ?? undefined,
+          limit: PAGE_SIZE,
+          offset,
+        },
+        { reload: `${reload}.${retry}`, active },
+      )
+      usePageBounds(list, offset, setOffset, PAGE_SIZE)
+      useBusyStatus(API.memories, active, list.loading, onBusy)
+
+      const goTo = useCallback(
+        (next) => {
+          setOffset(next)
+          scrollTop(listRef)
+        },
+        [setOffset],
+      )
+      const retryList = useCallback(() => setRetry((value) => value + 1), [])
+      const close = useCallback(() => setSelectedId(null), [])
+
+      const items = Array.isArray(list.data?.items) ? list.data.items : []
+      const total = typeof list.data?.total === 'number' ? list.data.total : 0
+
+      return h(
+        SplitPage,
+        {
+          header,
+          listRef,
+          detail:
+            selectedId === null
+              ? null
+              : h(
+                  DetailPanel,
+                  { label: t('bar.memory'), onClose: close, scrollRef: detailRef, t },
+                  h(DetailBody, {
+                    key: selectedId, kind: 'memory', bank, id: selectedId, reload, cache, active, onBusy, t,
+                    render: (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
+                  }),
+                ),
+        },
+        h(SearchField, { value: query, onChange: setQuery, placeholder: t('search.memories'), t }),
+        h(
+          'div',
+          { className: 'hv-filters' },
+          h(
+            'div',
+            { className: 'hv-filterTabs', role: 'group', 'aria-label': t('filter.type') },
+            TYPE_FILTERS.map((value) =>
+              h(
+                'button',
+                {
+                  key: value,
+                  type: 'button',
+                  className: `hv-filterTab${type === value ? ' hv-filterTabActive' : ''}`,
+                  'aria-pressed': type === value,
+                  onClick: () => setType(value),
+                },
+                value === '' ? t('type.any') : t(`type.${value}`),
+              ),
+            ),
+          ),
+          h(Dropdown, {
+            label: t('filter.state'),
+            value: stateFilter === '' ? 'all' : stateFilter,
+            items: [
+              { id: 'valid', label: t('state.valid') },
+              { id: 'invalidated', label: t('state.invalidated') },
+              { id: 'all', label: t('state.all') },
+            ],
+            onChange: (id) => setStateFilter(id === 'all' ? '' : id),
+          }),
+          docFilter === null
+            ? null
+            : h(
+                P.Pill,
+                { active: true, className: 'hv-docFilter', onClick: () => setDocFilter(null), title: `${t('filter.clearDocument')}: ${docFilter}`, 'aria-label': t('filter.clearDocument') },
+                h('span', null, `${t('filter.document')} `, h('code', null, docFilter)),
+                h(Glyph, { name: 'close', size: 12 }),
+              ),
+        ),
+        h(
+          ListBody,
+          {
+            request: list,
+            hasRows: items.length > 0,
+            empty: h(Empty, { glyph: 'memory', text: t('state.empty.memories') }),
+            onRetry: retryList,
+            pager: h(Pager, { total, offset, count: items.length, onOffset: goTo, disabled: list.loading, t }),
+            t,
+          },
+          items.map((item) => h(MemoryRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
+        ),
+      )
+    }
+
+    // --------------------------------------------------------- documents tab ---
+
+    /** One document detail: metadata, source text, and the memories it produced.
+     * @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props
+     */
+    function DocumentDetail({ document, onViewMemories, t }) {
+      const [expanded, setExpanded] = useState(false)
+      const text = typeof document.originalText === 'string' ? document.originalText : null
+      const long = text !== null && text.length > SOURCE_PREVIEW_CHARS
+      const shown = text === null ? null : long && expanded === false ? `${text.slice(0, SOURCE_PREVIEW_CHARS)}…` : text
+      const byType = document.nodesByFactType !== null && typeof document.nodesByFactType === 'object' ? Object.entries(document.nodesByFactType) : []
+      return h(
+        'article',
+        null,
+        h('h2', { className: 'hv-detailName hv-detailName-mono' }, document.id),
+        h(
+          'div',
+          { className: 'hv-detailMeta' },
+          h(Meta, { parts: [`${formatCount(document.memoryCount)} ${t('doc.memories')}`, document.updatedAt === null ? null : h(Time, { value: document.updatedAt })] }),
+        ),
+        document.tags.length === 0 ? null : h(Chips, { values: document.tags }),
+        h(
+          'div',
+          { className: 'hv-actions' },
+          h(
+            P.Button,
+            { variant: 'outline', size: 'sm', onClick: () => onViewMemories(document.id), icon: h(Glyph, { name: 'memory', size: 14 }) },
+            t('action.memoriesOfDocument'),
+          ),
+        ),
+        h(
+          Card,
+          { title: t('doc.nodesByType') },
+          byType.length === 0
+            ? null
+            : h(
+                'div',
+                { className: 'hv-chips' },
+                byType.map(([kind, count]) => h(P.Tag, { key: kind, tone: TYPE_TONE[kind] ?? 'neutral' }, `${typeLabel(t, kind) ?? kind} · ${formatCount(count)}`)),
+              ),
+        ),
+        h(
+          'section',
+          { className: 'hv-card' },
+          h('h3', { className: 'hv-cardTitle' }, t('doc.sourceText')),
+          text === null
+            ? h('div', { className: 'hv-cardBody' }, h('p', { className: 'hv-note' }, t('doc.sourceTextMissing')))
+            : h(
+                'div',
+                null,
+                h('pre', { className: `hv-code${expanded ? ' hv-code-open' : ''}` }, shown),
+                long
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'hv-toggle', 'aria-expanded': expanded, onClick: () => setExpanded((value) => !value) },
+                      expanded ? t('doc.showLess') : t('doc.showMore'),
+                    )
+                  : null,
+              ),
+        ),
+        h(JsonCard, { title: t('detail.metadata'), value: document.metadata }),
+        h(JsonCard, { title: t('doc.retainParams'), value: document.retainParams }),
+        h(KeyValues, {
+          title: t('detail.details'),
+          pairs: [
+            [t('doc.length'), formatCount(document.textLength)],
+            [t('doc.updated'), formatTime(document.updatedAt)],
+            [t('doc.created'), formatTime(document.createdAt)],
+          ],
+        }),
+      )
+    }
+
+    const DocumentRow = memo(/** @param {{item: MemoryDocument, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */ function DocumentRow({ item, selected, onOpen, t }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: `hv-row${selected ? ' hv-rowSelected' : ''}`,
+          'aria-current': selected ? 'true' : undefined,
+          onClick: () => onOpen(item.id),
+        },
+        h('span', { className: 'hv-rowGlyph' }, h(Glyph, { name: 'document' })),
+        h(
+          'span',
+          { className: 'hv-rowContent' },
+          h('span', { className: 'hv-rowTitle hv-rowTitle-mono', title: item.id }, item.id),
+          h(
+            'span',
+            { className: 'hv-rowSummary' },
+            h(Meta, { parts: [`${formatCount(item.memoryCount)} ${t('stat.memories')}`, h(Time, { value: item.updatedAt }), item.tags.length === 0 ? null : item.tags.join(', ')] }),
+          ),
+        ),
+      )
+    })
+
+    /** The documents tab: search, paged list, detail.
+     * @param {import('./types/ui.js').DocumentsProps} props
+     */
+    function DocumentsTab({ header, bank, t, reload, cache, active, onBusy, openRequest, onViewMemories }) {
+      const [query, setQuery] = useState('')
+      const [selectedId, setSelectedId] = useState(() => (typeof openRequest?.id === 'string' && openRequest.id !== '' ? openRequest.id : null))
+      const [retry, setRetry] = useState(0)
+      const listRef = useRef(/** @type {HTMLDivElement | null} */ (null))
+      const detailRef = useScrollReset(selectedId)
+
+      useHandoff(openRequest, (request) => setSelectedId(request.id))
+
+      const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS)
+      const q = query.trim() === '' ? '' : debounced
+      const [offset, setOffset] = usePaging(q)
+
+      const list = useApi(API.documents, { bank, q, limit: PAGE_SIZE, offset }, { reload: `${reload}.${retry}`, active })
+      usePageBounds(list, offset, setOffset, PAGE_SIZE)
+      useBusyStatus(API.documents, active, list.loading, onBusy)
+
+      const goTo = useCallback(
+        (next) => {
+          setOffset(next)
+          scrollTop(listRef)
+        },
+        [setOffset],
+      )
+      const retryList = useCallback(() => setRetry((value) => value + 1), [])
+      const close = useCallback(() => setSelectedId(null), [])
+
+      const items = Array.isArray(list.data?.items) ? list.data.items : []
+      const total = typeof list.data?.total === 'number' ? list.data.total : 0
+
+      return h(
+        SplitPage,
+        {
+          header,
+          listRef,
+          detail:
+            selectedId === null
+              ? null
+              : h(
+                  DetailPanel,
+                  { label: t('bar.document'), onClose: close, scrollRef: detailRef, t },
+                  h(DetailBody, {
+                    key: selectedId, kind: 'document', bank, id: selectedId, reload, cache, active, onBusy, t,
+                    render: (document) => h(DocumentDetail, { document, onViewMemories, t }),
+                  }),
+                ),
+        },
+        h(SearchField, { value: query, onChange: setQuery, placeholder: t('search.documents'), t }),
+        h(
+          ListBody,
+          {
+            request: list,
+            hasRows: items.length > 0,
+            empty: h(Empty, { glyph: 'document', text: t('state.empty.documents') }),
+            onRetry: retryList,
+            pager: h(Pager, { total, offset, count: items.length, onOffset: goTo, disabled: list.loading, t }),
+            t,
+          },
+          items.map((item) => h(DocumentRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
+        ),
+      )
+    }
+
+    // ------------------------------------------------------------ pages tab ---
+
+    /** Flatten the tree into ordered rows, keeping folder depth for indentation.
+     * @param {PageNode[]} nodes
+     * @param {number} depth
+     * @param {{node: PageNode, depth: number}[]} out
+     */
+    function flattenTree(nodes, depth, out) {
+      for (const node of nodes) {
+        out.push({ node, depth })
+        if (node.children.length > 0) flattenTree(node.children, depth + 1, out)
+      }
+      return out
+    }
+
+    const PageRow = memo(/** @param {{node: PageNode, depth: number, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */ function PageRow({ node, depth, selected, onOpen, t }) {
+      const indent = depth > 0 ? { marginLeft: `${depth * 16}px`, width: `calc(100% - ${depth * 16}px)` } : undefined
+      if (node.kind === 'folder') {
+        return h(
+          'div',
+          { className: 'hv-group', style: indent },
+          h(Glyph, { name: 'folder' }),
+          h('span', null, node.name),
+          hasText(node.description) ? h('span', { className: 'hv-groupDesc', title: node.description }, node.description) : null,
+        )
+      }
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: `hv-row${selected ? ' hv-rowSelected' : ''}`,
+          'aria-current': selected ? 'true' : undefined,
+          style: indent,
+          onClick: () => onOpen(node.id),
+        },
+        h('span', { className: 'hv-rowGlyph' }, h(Glyph, { name: 'page' })),
+        h(
+          'span',
+          { className: 'hv-rowContent' },
+          h('span', { className: 'hv-rowTitle', title: node.name }, node.name),
+          h(
+            'span',
+            { className: 'hv-rowSummary' },
+            node.isStale ? h(P.Tag, { tone: 'danger' }, t('pages.stale')) : null,
+            h(Meta, { parts: [h(Time, { value: node.timestamp }), hasText(node.description) ? node.description : null] }),
+          ),
+        ),
+      )
+    })
+
+    /** The host markdown renderer's labels through the locale dictionary.
+     * @param {Translate} t
+     */
+    function useMarkdownLabels(t) {
+      return useMemo(
+        () => ({
+          code: {
+            copyLabel: t('md.copy'),
+            copiedLabel: t('md.copied'),
+            toolbarLabels: { codeLabel: t('md.code'), wrapLabel: t('md.wrap'), unwrapLabel: t('md.unwrap') },
+          },
+          footnotes: t('md.footnotes'),
+        }),
+        [t],
+      )
+    }
+
+    /** One page, rendered with the host's markdown.
+     * @param {{page: Page, t: Translate}} props
+     */
+    function PageDetail({ page, t }) {
+      const body = typeof page.body === 'string' && page.body.trim() !== '' ? page.body : null
+      const labels = useMarkdownLabels(t)
+      return h(
+        'article',
+        null,
+        h('h2', { className: 'hv-detailName' }, page.name),
+        h('div', { className: 'hv-detailMeta' }, h(Time, { value: page.timestamp })),
+        hasText(page.description) ? h('p', { className: 'hv-lead' }, page.description) : null,
+        page.tags.length === 0 ? null : h(Chips, { values: page.tags }),
+        h(
+          'div',
+          { className: 'hv-card' },
+          body === null ? h('p', { className: 'hv-note' }, t('state.empty.page')) : h('div', { className: 'hv-markdown' }, h(P.MarkdownText, { text: body, labels })),
+        ),
+      )
+    }
+
+    /** The pages tab: grouped tree, rendered page beside it.
+     * @param {import('./types/ui.js').TabProps} props
+     */
+    function PagesTab({ header, bank, t, reload, cache, active, onBusy }) {
+      const [selectedId, setSelectedId] = useState(/** @type {string | null} */ (null))
+      const [retry, setRetry] = useState(0)
+      const detailRef = useScrollReset(selectedId)
+
+      const tree = useApi(API.pages, { bank }, { reload: `${reload}.${retry}`, active })
+      useBusyStatus(API.pages, active, tree.loading, onBusy)
+
+      const roots = tree.data?.roots
+      const rows = useMemo(() => (Array.isArray(roots) ? flattenTree(roots, 0, []) : []), [roots])
+      const rowElements = useMemo(
+        () => rows.map(({ node, depth }) => h(PageRow, { key: node.id, node, depth, selected: selectedId === node.id, onOpen: setSelectedId, t })),
+        [rows, selectedId, t],
+      )
+      const retryTree = useCallback(() => setRetry((value) => value + 1), [])
+      const close = useCallback(() => setSelectedId(null), [])
+
+      return h(
+        SplitPage,
+        {
+          header,
+          detail:
+            selectedId === null
+              ? null
+              : h(
+                  DetailPanel,
+                  { label: t('bar.page'), onClose: close, scrollRef: detailRef, t },
+                  h(DetailBody, {
+                    key: selectedId, kind: 'page', bank, id: selectedId, reload, cache, active, onBusy, t,
+                    render: (page) => h(PageDetail, { page, t }),
+                  }),
+                ),
+        },
+        h(
+          ListBody,
+          {
+            request: tree,
+            hasRows: rows.length > 0,
+            empty: h(Empty, {
+              glyph: 'page',
+              text: t('state.empty.pages'),
+              action: h(P.Button, { variant: 'outline', size: 'sm', onClick: retryTree, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.refresh')),
+            }),
+            onRetry: retryTree,
+            t,
+          },
+          rowElements,
+        ),
+      )
+    }
+
+    // ----------------------------------------------------- instructions tab ---
+
+    /** Row and detail tags for a file the loader skips or folds.
+     * @param {{file: InstructionFile, t: Translate}} props
+     */
+    function InstructionTags({ file, t }) {
+      if (file.tooLarge) return h(P.Tag, { tone: 'danger' }, t('instructions.tooLarge'))
+      if (file.duplicateOf !== null) return h(P.Tag, { tone: 'neutral' }, t('instructions.duplicate'))
+      return null
+    }
+
+    const InstructionRow = memo(/** @param {{file: InstructionFile, selected: boolean, onOpen: (path: string) => void, t: Translate}} props */ function InstructionRow({ file, selected, onOpen, t }) {
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: `hv-row${selected ? ' hv-rowSelected' : ''}`,
+          'aria-current': selected ? 'true' : undefined,
+          onClick: () => onOpen(file.absolutePath),
+        },
+        h('span', { className: 'hv-rowGlyph' }, h(Glyph, { name: 'document' })),
+        h(
+          'span',
+          { className: 'hv-rowContent' },
+          h('span', { className: 'hv-rowTitle hv-rowTitle-mono', title: file.absolutePath }, file.displayPath),
+          h('span', { className: 'hv-rowSummary' }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
+        ),
+      )
+    })
+
+    const VIEWS = ['rendered', 'source']
+
+    /** One instruction file: rendered markdown or its source, with where it comes from.
+     * @param {{file: InstructionFile, t: Translate}} props
+     */
+    function InstructionDetail({ file, t }) {
+      const [view, setView] = useState('rendered')
+      const labels = useMarkdownLabels(t)
+      const content = typeof file.content === 'string' && file.content.trim() !== '' ? file.content : null
+      let body
+      if (file.tooLarge) body = h('p', { className: 'hv-note' }, t('instructions.tooLargeNote'))
+      else if (content === null) body = h('p', { className: 'hv-note' }, t('state.empty.instruction'))
+      else if (view === 'source') body = h('pre', { className: 'hv-code hv-code-open' }, content)
+      else body = h('div', { className: 'hv-markdown' }, h(P.MarkdownText, { text: content, labels }))
+      return h(
+        'article',
+        null,
+        h('h2', { className: 'hv-detailName hv-detailName-mono' }, file.displayPath),
+        h('div', { className: 'hv-detailMeta' }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
+        file.duplicateOf === null ? null : h('p', { className: 'hv-lead' }, t('instructions.duplicateOf', { path: file.duplicateOf })),
+        content === null || file.tooLarge
+          ? null
+          : h(
+              'div',
+              { className: 'hv-filterTabs', role: 'group', 'aria-label': t('instructions.view') },
+              VIEWS.map((value) =>
+                h(
+                  'button',
+                  {
+                    key: value,
+                    type: 'button',
+                    className: `hv-filterTab${view === value ? ' hv-filterTabActive' : ''}`,
+                    'aria-pressed': view === value,
+                    onClick: () => setView(value),
+                  },
+                  t(`instructions.${value}`),
+                ),
+              ),
+            ),
+        h('div', { className: 'hv-card' }, body),
+        h(KeyValues, {
+          title: t('detail.details'),
+          pairs: [
+            [t('detail.path'), file.absolutePath, true],
+            [t('detail.size'), formatBytes(file.size)],
+            [t('detail.modified'), formatTime(file.modifiedAt)],
+          ],
+        }),
+      )
+    }
+
+    /** The last segment of a path, for a compact directory label.
+     * @param {string} path
+     */
+    function baseName(path) {
+      const parts = path.split(/[\\/]/).filter((part) => part !== '')
+      return parts.at(-1) ?? path
+    }
+
+    /**
+     * The instructions tab: the AGENTS.md chain a session in the chosen working
+     * directory loads, user-global files first, then the project from its root
+     * down; the selected file renders beside it. The Viewer owns the request,
+     * because the heading's directory picker and summary read it too.
+     * @param {import('./types/ui.js').TabProps & {request: import('./data.js').Result, onRetry: () => void}} props
+     */
+    function InstructionsTab({ header, t, active, onBusy, request, onRetry }) {
+      const [selectedPath, setSelectedPath] = useState(/** @type {string | null} */ (null))
+      const detailRef = useScrollReset(selectedPath)
+      useBusyStatus(API.instructions, active, request.loading, onBusy)
+      const close = useCallback(() => setSelectedPath(null), [])
+
+      /** @type {InstructionSet | null} */
+      const data = request.data
+      const files = Array.isArray(data?.files) ? data.files : []
+      const selected = files.find((file) => file.absolutePath === selectedPath) ?? null
+      const userFiles = files.filter((file) => file.scope === 'user')
+      const projectFiles = files.filter((file) => file.scope === 'project')
+
+      /** @param {InstructionFile} file */
+      const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t })
+
+      return h(
+        SplitPage,
+        {
+          header,
+          detail:
+            selected === null
+              ? null
+              : h(DetailPanel, { label: t('bar.instruction'), onClose: close, scrollRef: detailRef, t }, h(InstructionDetail, { key: selected.absolutePath, file: selected, t })),
+        },
+        h(
+          ListBody,
+          {
+            request,
+            hasRows: files.length > 0,
+            empty: h(Empty, { glyph: 'document', text: t('state.empty.instructions') }),
+            onRetry,
+            t,
+          },
+          userFiles.length === 0
+            ? null
+            : h('div', { key: 'user', className: 'hv-group' }, h(Glyph, { name: 'folder' }), h('span', null, t('instructions.group.user'))),
+          userFiles.map(row),
+          projectFiles.length === 0
+            ? null
+            : h(
+                'div',
+                { key: 'project', className: 'hv-group' },
+                h(Glyph, { name: 'folder' }),
+                h('span', null, t('instructions.group.project')),
+                typeof data?.projectRoot === 'string' ? h('span', { className: 'hv-groupDesc', title: data.projectRoot }, data.projectRoot) : null,
+              ),
+          projectFiles.map(row),
+        ),
+      )
+    }
+
+    // ------------------------------------------------------------------ root ---
+
+    /** Minimum time a manual refresh shows as ongoing, as on the Plugins page. */
+    const REFRESH_INDICATOR_MIN_MS = 400
+
+    /** @param {string} path
+     * @param {boolean} active
+     * @param {boolean} busy
+     * @param {(path: string, busy: boolean) => void} onBusy
+     */
+    function useBusyStatus(path, active, busy, onBusy) {
+      useEffect(() => {
+        onBusy(path, active && busy)
+        return () => onBusy(path, false)
+      }, [path, active, busy, onBusy])
+    }
+
+    /**
+     * Whether a manual refresh is still in flight: true from the click (a new
+     * `reload` token) until its reads settle, held for at least
+     * REFRESH_INDICATOR_MIN_MS so a fast refresh still registers.
+     * @param {number} reload
+     * @param {boolean} busy
+     */
+    function useRefreshStatus(reload, busy) {
+      const [startedAt, setStartedAt] = useState(/** @type {number | null} */ (null))
+      const first = useRef(reload)
+      useEffect(() => {
+        if (reload !== first.current) setStartedAt(Date.now())
+      }, [reload])
+      useEffect(() => {
+        if (startedAt === null || busy) return undefined
+        const timer = setTimeout(() => setStartedAt(null), Math.max(0, REFRESH_INDICATOR_MIN_MS - (Date.now() - startedAt)))
+        return () => clearTimeout(timer)
+      }, [startedAt, busy])
+      return startedAt !== null
+    }
+
+    /**
+     * The heading every tab page scrolls with: title, counters, bank, refresh,
+     * sections. A plain div, not <header>: skins animate `header:has([role=tablist])`
+     * as the chat workspace header, and each tab page mounts its own heading.
+     * @param {import('./types/ui.js').HeaderProps} props
+     */
+    function PageHeader({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+      const tabListId = React.useId()
+      /** @param {string} id */
+      const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` })
+      const bankItems =
+        banks !== null && banks.length > 0
+          ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id }))
+          : bank === null
+            ? []
+            : [{ id: bank, label: bank }]
+      const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt
+      const bankTab = BANK_TABS.has(tab)
+
+      function bankIntro() {
+        return [
+          h('span', { key: 'nodes', className: 'hv-stat' }, h('b', null, formatCount(stats?.total_nodes)), ` ${t('stat.memories')}`),
+          h('span', { key: 'documents', className: 'hv-stat' }, h('b', null, formatCount(stats?.total_documents)), ` ${t('stat.documents')}`),
+          h('span', { key: 'observations', className: 'hv-stat' }, h('b', null, formatCount(stats?.total_observations)), ` ${t('stat.observations')}`),
+          h('span', { key: 'write', className: 'hv-stat', title: formatTime(lastWrite) }, `${t('stat.lastWrite')} `, h('b', null, formatShortTime(lastWrite))),
+          typeof stats?.pending_operations === 'number' && stats.pending_operations > 0
+            ? h('span', { key: 'pending', className: 'hv-stat hv-stat-warn' }, `${t('stat.pending')} `, h('b', null, formatCount(stats.pending_operations)))
+            : null,
+        ]
+      }
+
+      function instructionsIntro() {
+        const files = instructions?.files ?? null
+        const loaded = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false)
+        const project = instructions?.projectRoot ?? null
+        return [
+          h('span', { key: 'files', className: 'hv-stat' }, h('b', null, formatCount(files?.length)), ` ${t(files?.length === 1 ? 'stat.file' : 'stat.files')}`),
+          h('span', { key: 'loaded', className: 'hv-stat' }, `${t('stat.loaded')} `, h('b', null, loaded === null ? '—' : formatBytes(loaded.reduce((sum, file) => sum + file.size, 0)))),
+          instructions === null
+            ? null
+            : project === null
+              ? h('span', { key: 'project', className: 'hv-stat' }, t('instructions.userOnly'))
+              : h('span', { key: 'project', className: 'hv-stat', title: project }, `${t('stat.project')} `, h('b', null, baseName(project))),
+        ]
+      }
+      const directories = instructions?.directories ?? []
+      const directoryItems = directories.map((entry) => ({
+        id: entry.cwd,
+        label: entry.displayPath,
+        short: baseName(entry.displayPath),
+      }))
+      // Both kinds of tab fill the same intro line and toolbar slot, so the
+      // sections below never move when switching between them.
+      const intro = bankTab ? bankIntro() : instructionsIntro()
+      return h(
+        'div',
+        null,
+        h(
+          'div',
+          { className: 'hv-pageHeading', 'data-window-drag': true },
+          h(
+            'div',
+            { className: 'hv-heading' },
+            h('h1', { className: 'hv-pageTitle' }, t('title')),
+            h('p', { className: 'hv-stats' }, intro),
+          ),
+          h(
+            'div',
+            { className: 'hv-toolbar' },
+            bankTab
+              ? h(Dropdown, { label: t('label.bank'), value: bank ?? '', items: bankItems, onChange: onBank, disabled: banks === null || banks.length === 0 })
+              : h(Dropdown, {
+                  label: t('label.directory'),
+                  value: instructions?.cwd ?? '',
+                  items: directoryItems.length > 0 ? directoryItems : [{ id: '', label: t('instructions.noSession') }],
+                  onChange: onDirectory,
+                  disabled: directoryItems.length === 0,
+                }),
+            h(IconButton, { icon: 'refresh', label: t('action.refresh'), onClick: onRefresh, disabled: bankTab && !loaded, busy: refreshing }),
+            onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: 'settings', label: t('action.settings'), onClick: onSettings }) : null,
+          ),
+        ),
+        (bankTab ? errors : []).map((message) => h('div', { key: message, className: 'hv-notice hv-notice-error', role: 'alert' }, t('state.error', { message }))),
+        h(P.SegmentedTabs, {
+          className: 'hv-sections',
+          label: t('label.sections'),
+          value: tab,
+          onChange: onTab,
+          items: [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)],
+        }),
+      )
+    }
+
+    /** The panel page: one kept-alive page per visited tab, sharing a heading.
+     * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}}} props
+     */
+    function Viewer({ t, settings }) {
+      const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get)
+      const panelPrefix = React.useId()
+      const [bank, setBank] = useState(readStoredBank)
+      const [tab, setTab] = useState('memories')
+      // Tabs mount on first visit and then stay mounted (hidden), so switching
+      // back keeps filters, selection, page and scroll position.
+      const [visited, setVisited] = useState(() => (/** @type {Record<string, boolean>} */ ({ memories: true })))
+      const [reload, setReload] = useState(0)
+      const [docRequest, setDocRequest] = useState(/** @type {Handoff | null} */ (null))
+      const [memoryRequest, setMemoryRequest] = useState(/** @type {Handoff | null} */ (null))
+      const cacheRef = useRef(/** @type {ReturnType<typeof createDetailCache> | null} */ (null))
+      if (cacheRef.current === null) cacheRef.current = createDetailCache()
+      const cache = cacheRef.current
+
+      const [requestBusy, setRequestBusy] = useState(/** @type {Record<string, boolean>} */ ({}))
+      const onBusy = useCallback((path, busy) => {
+        setRequestBusy((current) => Boolean(current[path]) === busy ? current : { ...current, [path]: busy })
+      }, [])
+
+      const [directory, setDirectory] = useState(/** @type {string | null} */ (null))
+      const [instructionsRetry, setInstructionsRetry] = useState(0)
+      const instructions = useApi(API.instructions, { cwd: directory ?? undefined }, { reload: `${reload}.${instructionsRetry}`, active: tab === 'instructions' })
+      const retryInstructions = useCallback(() => setInstructionsRetry((value) => value + 1), [])
+
+      const bankTab = BANK_TABS.has(tab)
+      const banksRequest = useApi(API.banks, { limit: 100 }, { reload, active: bankTab })
+      const overview = useApi(API.overview, bank === null ? null : { bank }, { reload, active: bankTab })
+      const bankBusy = bankTab && (banksRequest.loading || overview.loading)
+      const refreshing = useRefreshStatus(reload, bankBusy || Object.values(requestBusy).some(Boolean))
+      const banks = Array.isArray(banksRequest.data?.banks) ? banksRequest.data.banks : null
+
+      const showTab = useCallback((id) => {
+        setTab(id)
+        setVisited((current) => (current[id] === true ? current : { ...current, [id]: true }))
+      }, [])
+
+      const chooseBank = useCallback(
+        (value) => {
+          setBank(value)
+          setDocRequest(null)
+          setMemoryRequest(null)
+          // Bank tabs remount for the new bank; the instructions tab does not depend on it.
+          setVisited((current) => ({ [tab]: true, ...(current.instructions === true ? { instructions: true } : {}) }))
+          storeBank(value)
+        },
+        [tab],
+      )
+
+      // The remembered bank is used optimistically so the first lists load in
+      // parallel with the bank list; fall back once the list proves it gone.
+      // A default changed in settings since this browser last saw it wins once
+      // over the remembered choice.
+      useEffect(() => {
+        if (banks === null) return
+        const preferred = banksRequest.data?.defaultBank
+        if (typeof preferred === 'string' && preferred !== '') {
+          const seen = readStored(DEFAULT_BANK_STORAGE_KEY)
+          if (seen !== preferred) {
+            store(DEFAULT_BANK_STORAGE_KEY, preferred)
+            if (seen !== null && preferred !== bank && banks.some((entry) => entry.bank_id === preferred)) {
+              chooseBank(preferred)
+              return
+            }
+          }
+        }
+        if (bank !== null && banks.some((entry) => entry.bank_id === bank)) return
+        const next = banks.find((entry) => entry.bank_id === preferred)?.bank_id ?? banks[0]?.bank_id ?? null
+        if (next === bank) return
+        chooseBank(next)
+      }, [banks, bank, banksRequest.data?.defaultBank, chooseBank])
+
+      const refresh = useCallback(() => {
+        cache.clear()
+        setReload((value) => value + 1)
+      }, [cache])
+
+      const openDocument = useCallback(
+        (id) => {
+          setDocRequest({ id, bank })
+          showTab('documents')
+        },
+        [showTab, bank],
+      )
+
+      const viewMemoriesOfDocument = useCallback(
+        (id) => {
+          setMemoryRequest({ id, bank })
+          showTab('memories')
+        },
+        [showTab, bank],
+      )
+
+      // Counters belong to one bank: never show the previous bank's numbers.
+      const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null
+      const bankKnown = bank !== null && (banks === null || banks.some((entry) => entry.bank_id === bank))
+      const errors = [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null)
+
+      const header = h(PageHeader, {
+        panelPrefix,
+        bank,
+        banks,
+        stats: overviewData?.stats ?? null,
+        bankInfo: { lastWriteAt: banks?.find((entry) => entry.bank_id === bank)?.last_write_at },
+        loaded: banksRequest.data !== null || banksRequest.error !== null,
+        refreshing,
+        errors,
+        tab,
+        onTab: showTab,
+        onBank: chooseBank,
+        onRefresh: refresh,
+        onSettings: openSettings,
+        instructions: instructions.data,
+        onDirectory: setDirectory,
+        t,
+      })
+
+      const renderTab = (id) => {
+        const shared = { header, bank, t, reload, cache, active: tab === id, onBusy }
+        if (id === 'memories') return h(MemoriesTab, { ...shared, openDocument, docRequest: memoryRequest?.bank === bank ? memoryRequest : null })
+        if (id === 'documents') return h(DocumentsTab, { ...shared, openRequest: docRequest?.bank === bank ? docRequest : null, onViewMemories: viewMemoriesOfDocument })
+        if (id === 'instructions') return h(InstructionsTab, { ...shared, request: instructions, onRetry: retryInstructions })
+        return h(PagesTab, shared)
+      }
+
+      /** @param {string} id */
+      const ready = (id) => bankKnown || BANK_TABS.has(id) === false
+      /** @type {ReactNode[]} */
+      const panes = TABS.map((id) =>
+        visited[id] === true && ready(id)
+          ? h(
+              'div',
+              {
+                key: BANK_TABS.has(id) ? `${id}:${bank}` : id,
+                id: `${panelPrefix}-${id}`,
+                role: 'tabpanel',
+                'aria-label': t(`tab.${id}`),
+                'aria-hidden': tab === id ? undefined : true,
+                'data-active': tab === id,
+                className: `hv-pane${tab === id ? '' : ' hv-pane-off'}`,
+              },
+              renderTab(id),
+            )
+          : null,
+      )
+      if (ready(tab) === false) {
+        const body =
+          banksRequest.error !== null && bank === null
+            ? h(Failure, { message: banksRequest.error, onRetry: refresh, onSettings: openSettings, t })
+            : banks !== null && banks.length === 0
+              ? h(Empty, { glyph: 'memory', text: t('state.noBanks') })
+              : null
+        panes.push(h('div', { key: 'unavailable', className: 'hv-pane' }, h(SplitPage, { header, detail: null }, body)))
+      }
+
+      return h('div', { className: 'hv-root' }, panes)
+    }
+
+    /**
+     * The sidebar icon. Like the built-in Plugins and Schedule rows it renders
+     * the host's own glyph at the requested size and inherits the row's color,
+     * so selection is shown by the row background alone. If the host glyph is
+     * missing, the local SVG inherits the same currentColor.
+     * @param {import('./types/host.js').IconProps} props
+     */
+    function PanelIcon({ size }) {
+      return h(P.IconDatabaseOutlineRegular ?? fallback.Icon, { size: typeof size === 'number' && size > 0 ? size : 16 })
+    }
+
+    return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P))
+  },
+})

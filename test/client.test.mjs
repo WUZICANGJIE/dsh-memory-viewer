@@ -1,0 +1,320 @@
+import test, { afterEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import React, { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { JSDOM } from 'jsdom'
+import { MEMORY, DOCUMENT, PAGE, INSTRUCTIONS } from './support/fixtures.mjs'
+
+const SOURCE = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+const h = React.createElement
+const cleanups = []
+globalThis.IS_REACT_ACT_ENVIRONMENT = true
+afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
+
+// Host primitives are substituted; React, DOM reconciliation, keys and effects are real.
+const primitives = new Proxy({
+  Button: ({ variant, size, icon, children, ...props }) => h('button', props, icon, children),
+  Input: ({ icon, ...props }) => h('span', null, icon, h('input', props)),
+  Tag: ({ children }) => h('span', null, children),
+  Pill: ({ active, children, ...props }) => h('button', props, children),
+  Tooltip: ({ children }) => children,
+  SegmentedTabs: ({ items, onChange, value, label }) => h('div', { role: 'tablist', 'aria-label': label }, items.map(item => h('button', { key: item.value, id: item.id, role: 'tab', 'aria-controls': item.panelId, 'aria-selected': value === item.value, onClick: () => onChange(item.value) }, item.label))),
+  Menu: ({ anchor, items, onSelect }) => h('div', null, anchor, items.map(item => h('button', { key: item.id, role: 'menuitem', onClick: () => onSelect(item.id) }, item.label))),
+  StateDot: ({ state }) => h('span', { 'data-state': state }),
+  MarkdownText: ({ text }) => h('div', null, text),
+}, { get: (target, key) => key in target ? target[key] : String(key).startsWith('Icon') ? () => h('svg') : undefined })
+
+async function mount({
+  savedBank, seenDefault, defaultBank = 'B', bankCount = 2, banksDown = false,
+  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [],
+} = {}) {
+  const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
+  globalThis.window = dom.window
+  globalThis.document = dom.window.document
+  if (savedBank) dom.window.localStorage.setItem('dsh-memory-viewer.bank', savedBank)
+  if (seenDefault) dom.window.localStorage.setItem('dsh-memory-viewer.defaultBank', seenDefault)
+  const banks = Array.from({ length: bankCount }, (_, i) => ({ bank_id: bankCount === 2 ? ['A', 'B'][i] : `bank-${i}`, fact_count: 60 }))
+  const requests = []
+  let total = 60
+  let plugin, Component, Icon
+  const disposers = []
+  dom.window.fetch = async input => {
+    const url = new URL(input)
+    requests.push(url)
+    const bank = url.searchParams.get('bank')
+    const id = url.searchParams.get('id')
+    const offset = Number(url.searchParams.get('offset'))
+    let body
+    const route = url.pathname.split('/').at(-1)
+    if (banksDown && route !== 'instructions') return { ok: false, status: 502, json: async () => ({ error: 'cannot reach Hindsight' }) }
+    switch (route) {
+      case 'banks': body = { banks: banks.slice(offset, offset + 100), total: banks.length, defaultBank }; break
+      case 'overview': body = { bank, stats: { total_nodes: total, total_documents: 1, total_observations: 0 } }; break
+      case 'memories': body = { items: Array.from({ length: Math.max(0, Math.min(25, total - offset)) }, (_, i) => ({ ...MEMORY, id: `${bank}-m-${offset+i}` })), total }; break
+      case 'memory': body = { ...MEMORY, id, documentId: `${bank}-doc` }; break
+      case 'documents': body = { items: [{ ...DOCUMENT, id: `${bank}-doc` }], total: 1 }; break
+      case 'document': body = { ...DOCUMENT, id }; break
+      case 'pages': body = { roots: pageRoots }; break
+      case 'page': body = { ...PAGE, id }; break
+      case 'instructions': body = { ...INSTRUCTIONS, cwd: url.searchParams.get('cwd') ?? INSTRUCTIONS.cwd }; break
+      default: throw new Error(`Unexpected ${url}`)
+    }
+    return { ok: true, status: 200, json: async () => body }
+  }
+  dom.window.__ModuleLoader__ = { load: definition => { plugin = definition.factory(name => {
+    if (name === 'react') return React
+    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives')
+    return resolvePrimitives()
+  }) } }
+  dom.window.eval(SOURCE)
+  let dictionaries
+  const ctx = {
+    effect: fn => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
+    locale: {
+      register: (_ns, value) => { dictionaries = value; return () => {} },
+      bind: () => (key, params) => (dictionaries[locale][key] ?? key).replace(/\{(\w+)\}/g, (match, key) => params?.[key] ?? match),
+    },
+    slots: {
+      inject: (_name, callback) => { callback(); return () => {} },
+      register: (registration, component) => {
+        if (registration.name === 'main') Component = component
+        if (registration.name === 'sidebar.panellist') Icon = component
+        return () => {}
+      },
+    },
+  }
+  plugin.apply(ctx)
+  const root = createRoot(document.querySelector('main'))
+  cleanups.push(async () => { await act(() => root.unmount()); for (const dispose of disposers.reverse()) dispose(); dom.window.close() })
+  assert.ok(Component, 'main panel remains registered')
+  assert.ok(Icon, 'sidebar entry remains registered')
+  await act(async () => { root.render(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component))) })
+  const active = () => document.querySelector('.hv-pane[data-active="true"]')
+  const button = label => [...active().querySelectorAll('button')].find(x => x.textContent === label || x.getAttribute('aria-label') === label)
+  return {
+    requests, active, button,
+    set total(value) { total = value },
+    async click(label) { const element = button(label); assert.ok(element, `button ${label} exists`); await act(async () => element.click()) },
+    async row() { await act(async () => active().querySelector('.hv-row').click()) },
+    last: route => requests.filter(url => url.pathname.endsWith('/'+route)).at(-1),
+  }
+}
+
+test('missing primitives keep the sidebar icon and a localized compatibility message', async () => {
+  const viewer = await mount({ locale: 'zh', resolvePrimitives: () => { throw new Error('module not exposed') } })
+  const icon = document.querySelector('#sidebar-icon svg')
+  assert.equal(icon?.getAttribute('stroke'), 'currentColor')
+  assert.equal(icon?.getAttribute('width'), '18')
+  assert.ok(icon.querySelector('path'))
+  assert.match(document.querySelector('[role="alert"]').textContent, /当前 DSH 版本缺少/)
+  assert.equal(viewer.requests.length, 0, 'fallback does not mount the data-fetching panel')
+})
+
+test('incomplete or empty primitive exports use the same native-only fallback', async () => {
+  for (const module of [null, undefined, {}, { ...primitives, Button: undefined }, { ...primitives, IconChevronDownOutlineRegular: undefined }]) {
+    const viewer = await mount({ resolvePrimitives: () => module })
+    assert.match(document.querySelector('[role="alert"]').textContent, /UI components unavailable/)
+    assert.equal(viewer.requests.length, 0)
+    await cleanups.pop()()
+  }
+})
+
+test('only a missing sidebar glyph keeps the working panel and uses a local glyph', async () => {
+  const module = new Proxy(primitives, { get: (target, key) => key === 'IconDatabaseOutlineRegular' ? undefined : target[key] })
+  const viewer = await mount({ resolvePrimitives: () => module })
+  assert.ok(viewer.active())
+  assert.ok(viewer.last('memories'))
+  assert.equal(document.querySelector('[role="alert"]'), null)
+  assert.equal(document.querySelector('#sidebar-icon svg')?.getAttribute('stroke'), 'currentColor')
+})
+
+test('memo and forwardRef primitive exports are accepted', async () => {
+  const module = new Proxy(primitives, { get: (target, key) => {
+    if (key === 'Button') return React.forwardRef((props, ref) => h(target.Button, { ...props, ref }))
+    if (key === 'IconDatabaseOutlineRegular') return React.memo(() => h('svg', { 'data-host-icon': true }))
+    return target[key]
+  } })
+  const viewer = await mount({ resolvePrimitives: () => module })
+  assert.ok(viewer.active())
+  assert.ok(document.querySelector('#sidebar-icon [data-host-icon]'))
+})
+
+test('kept-alive tab headers have unique IDs and point to the correct panels', async () => {
+  const viewer = await mount()
+  await viewer.click('Documents')
+  await viewer.click('Pages')
+  await viewer.click('Instructions')
+  const tabs = [...document.querySelectorAll('[role="tab"]')]
+  assert.equal(new Set(tabs.map(tab => tab.id)).size, tabs.length)
+  for (const tab of tabs) {
+    assert.ok(tab.id)
+    const pane = document.getElementById(tab.getAttribute('aria-controls'))
+    assert.equal(pane?.getAttribute('role'), 'tabpanel')
+    assert.equal(pane?.getAttribute('aria-label'), tab.textContent)
+  }
+})
+
+test('the configured default bank wins over the first returned bank', async () => {
+  const viewer = await mount()
+  assert.equal(viewer.last('memories').searchParams.get('bank'), 'B')
+  assert.equal(window.localStorage.getItem('dsh-memory-viewer.bank'), 'B')
+})
+
+test('a saved bank beyond page one remains selected after all banks load', async () => {
+  const viewer = await mount({ savedBank: 'bank-120', defaultBank: 'bank-0', bankCount: 121 })
+  assert.equal(viewer.last('memories').searchParams.get('bank'), 'bank-120')
+  assert.equal(window.localStorage.getItem('dsh-memory-viewer.bank'), 'bank-120')
+  assert.equal(viewer.requests.filter(url => url.pathname.endsWith('/banks')).length, 2)
+  assert.ok(viewer.button('bank-120 (60)'))
+})
+
+test('a default bank changed in settings wins once over the remembered bank', async () => {
+  const first = await mount({ savedBank: 'A' })
+  assert.equal(first.last('memories').searchParams.get('bank'), 'A', 'a first visit keeps the remembered choice')
+  assert.equal(window.localStorage.getItem('dsh-memory-viewer.defaultBank'), 'B')
+  await cleanups.pop()()
+  const changed = await mount({ savedBank: 'A', seenDefault: 'A' })
+  assert.equal(changed.last('memories').searchParams.get('bank'), 'B')
+  assert.equal(window.localStorage.getItem('dsh-memory-viewer.bank'), 'B')
+  await cleanups.pop()()
+  const settled = await mount({ savedBank: 'A', seenDefault: 'B' })
+  assert.equal(settled.last('memories').searchParams.get('bank'), 'A', 'an unchanged default does not override the choice')
+})
+
+test('switching banks clears both document detail and document-to-memory handoffs', async () => {
+  const viewer = await mount({ savedBank: 'A' })
+  await viewer.row()
+  await viewer.click('Open document')
+  assert.equal(viewer.last('document').searchParams.get('id'), 'A-doc')
+  await viewer.click('B (60)')
+  assert.equal(viewer.active().querySelector('aside'), null)
+  assert.ok(!viewer.requests.some(url => url.pathname.endsWith('/document') && url.searchParams.get('bank') === 'B'))
+  await viewer.row()
+  await viewer.click('Memories from this document')
+  assert.equal(viewer.last('memories').searchParams.get('document_id'), 'B-doc')
+  await viewer.click('A (60)')
+  assert.equal(viewer.last('memories').searchParams.get('document_id'), null)
+  assert.equal(viewer.active().querySelector('.hv-docFilter'), null)
+})
+
+test('filter changes and refreshed totals keep pagination valid in the full panel', async () => {
+  const viewer = await mount()
+  await viewer.click('Next'); await viewer.click('Next')
+  assert.equal(viewer.last('memories').searchParams.get('offset'), '50')
+  const start = viewer.requests.length
+  await viewer.click('World')
+  assert.equal(viewer.last('memories').searchParams.get('offset'), '0')
+  await viewer.click('All types')
+  assert.equal(viewer.last('memories').searchParams.get('offset'), '0')
+  assert.ok(viewer.requests.slice(start).filter(url => url.pathname.endsWith('/memories')).every(url => url.searchParams.get('offset') === '0'))
+  await viewer.click('Next'); await viewer.click('Next')
+  viewer.total = 20
+  await viewer.click('Refresh')
+  assert.equal(viewer.last('memories').searchParams.get('offset'), '0')
+  assert.equal(viewer.active().querySelectorAll('.hv-row').length, 20)
+})
+
+test('refresh leaves hidden tabs idle and revisiting them fetches the new data once', async () => {
+  const viewer = await mount()
+  await viewer.click('Documents')
+  await viewer.click('Pages')
+  await viewer.click('Memories')
+  const start = viewer.requests.length
+  await viewer.click('Refresh')
+  let newRequests = viewer.requests.slice(start)
+  assert.ok(!newRequests.some(url => /\/(documents|pages)$/.test(url.pathname)))
+  await viewer.click('Documents')
+  newRequests = viewer.requests.slice(start)
+  assert.equal(newRequests.filter(url => url.pathname.endsWith('/documents')).length, 1)
+  await viewer.click('Memories'); await viewer.click('Documents')
+  assert.equal(viewer.requests.slice(start).filter(url => url.pathname.endsWith('/documents')).length, 1)
+})
+
+test('refreshing instructions defers bank pagination and overview until a bank tab opens', async t => {
+  const viewer = await mount({ bankCount: 250, defaultBank: 'bank-0' })
+  await viewer.click('Instructions')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const start = viewer.requests.length
+  await viewer.click('Refresh')
+  assert.deepEqual(viewer.requests.slice(start).map(url => url.pathname.split('/').at(-1)), ['instructions'])
+  await act(() => t.mock.timers.runAll())
+  assert.equal(viewer.button('Refresh').disabled, false)
+
+  await viewer.click('Memories')
+  const requests = viewer.requests.slice(start)
+  assert.deepEqual(requests.filter(url => url.pathname.endsWith('/banks')).map(url => Number(url.searchParams.get('offset'))), [0, 100, 200])
+  assert.equal(requests.filter(url => url.pathname.endsWith('/overview')).length, 1)
+})
+
+test('closing a loading detail releases the refresh indicator', async t => {
+  const viewer = await mount()
+  await viewer.click('Documents')
+  await viewer.row()
+  const fetch = window.fetch
+  let detailSignal
+  window.fetch = (url, options) => {
+    if (!url.pathname.endsWith('/document')) return fetch(url, options)
+    const { signal } = options
+    detailSignal = signal
+    return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+  }
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await viewer.click('Refresh')
+  await act(() => t.mock.timers.runAll())
+  assert.equal(detailSignal.aborted, false)
+  assert.equal(viewer.button('Refresh').disabled, true)
+
+  await viewer.click('Close')
+  assert.equal(detailSignal.aborted, true)
+  await act(() => t.mock.timers.runAll())
+  assert.equal(viewer.button('Refresh').disabled, false)
+})
+
+test('filtering memories reuses the rows of a hidden page tree', async () => {
+  let idReads = 0
+  const node = { ...PAGE, kind: 'page', children: [], get id() { idReads++; return PAGE.id } }
+  const viewer = await mount({ pageRoots: [node] })
+  await viewer.click('Pages')
+  await viewer.row()
+  assert.equal(viewer.active().querySelector('.hv-row').getAttribute('aria-current'), 'true')
+  assert.ok(idReads > 0)
+
+  await viewer.click('Memories')
+  const before = idReads
+  await viewer.click('World')
+  assert.equal(idReads, before)
+})
+
+test('the instructions tab lists the chain in groups and renders the chosen file', async () => {
+  const viewer = await mount()
+  await viewer.click('Instructions')
+  const pane = viewer.active()
+  assert.match(pane.textContent, /User-global/)
+  assert.match(pane.textContent, /Project~\/Projects\/app/)
+  assert.deepEqual([...pane.querySelectorAll('.hv-row .hv-rowTitle')].map(x => x.textContent), ['~/.dsh/AGENTS.md', 'AGENTS.md', 'CLAUDE.md'])
+  assert.match(pane.textContent, /duplicate/)
+  assert.equal(pane.querySelector('[aria-label="Bank"]'), null, 'bank selector belongs to the bank tabs')
+  assert.match(pane.querySelector('.hv-stats').textContent, /^3 files *loaded 2\.0 KB *project app$/)
+  const row = [...pane.querySelectorAll('.hv-row')].find(x => x.querySelector('.hv-rowTitle').textContent === '~/.dsh/AGENTS.md')
+  await act(async () => row.click())
+  const detail = () => viewer.active().querySelector('.hv-detail')
+  assert.match(detail().querySelector('.hv-markdown').textContent, /# Global rules/)
+  await viewer.click('Source')
+  assert.equal(detail().querySelector('.hv-markdown'), null)
+  assert.match(detail().querySelector('pre').textContent, /# Global rules/)
+  await viewer.click('~/Projects/other')
+  assert.equal(viewer.last('instructions').searchParams.get('cwd'), '/home/u/Projects/other')
+  assert.ok(viewer.active().querySelector('.hv-detail'), 'a user-global file stays open across directories')
+})
+
+test('the instructions tab works while Hindsight is unreachable', async () => {
+  await mount({ banksDown: true })
+  assert.match(document.querySelector('[role="alert"]').textContent, /cannot reach Hindsight/)
+  const tab = [...document.querySelectorAll('[role="tab"]')].find(x => x.textContent === 'Instructions')
+  await act(async () => tab.click())
+  const pane = document.querySelector('.hv-pane[data-active="true"]')
+  assert.ok(pane)
+  assert.equal(pane.querySelectorAll('.hv-row').length, 3)
+  assert.equal(pane.querySelector('[role="alert"]'), null, 'Hindsight errors stay on the bank tabs')
+})

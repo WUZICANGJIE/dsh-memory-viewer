@@ -1,0 +1,3 @@
+# esbuild embeds the stylesheet in the checked-in client bundle.
+/client.js text eol=lf
+/src/client/styles.css text eol=lf

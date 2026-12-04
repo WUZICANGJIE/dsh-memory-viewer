@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "记忆查看器",
+    "description": "只读浏览 agent 的记忆和指令：Hindsight 记忆、来源文档、页面，以及它加载的 AGENTS.md 提示词。"
+  }
+}

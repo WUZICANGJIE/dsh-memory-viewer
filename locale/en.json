@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Memory Viewer",
+    "description": "Read-only panel for what your agent remembers and is told: Hindsight memories, their source documents and pages, and the AGENTS.md instructions it loads."
+  }
+}

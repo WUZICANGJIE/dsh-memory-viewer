@@ -13,7 +13,7 @@ export interface TabProps {
 export interface MemoriesProps extends TabProps { openDocument: (id: string) => void; docRequest: Handoff | null }
 export interface DocumentsProps extends TabProps { openRequest: Handoff | null; onViewMemories: (id: string) => void }
 export type DetailProps = Omit<TabProps, 'header'> & { id: string } & (
-  | { kind: 'memory'; render: (memory: Memory) => ReactNode }
+  | { kind: 'memory'; onMissing: () => void; render: (memory: Memory) => ReactNode }
   | { kind: 'document'; render: (document: Document) => ReactNode }
   | { kind: 'page'; render: (page: Page) => ReactNode }
 )

@@ -494,10 +494,17 @@ window.__ModuleLoader__.load({
     /** The open detail owns its request so closing it releases the uncached response.
      * @param {import('./types/ui.js').DetailProps} props
      */
-    function DetailBody({ kind, bank, id, reload, cache, active, onBusy, render, t }) {
+    function DetailBody(props) {
+      const { kind, bank, id, reload, cache, active, onBusy, render, t } = props
       const path = API[kind]
       const request = useApi(path, { bank, id }, { reload, cache, active })
       useBusyStatus(path, active, request.loading, onBusy)
+      const onMissing = props.kind === 'memory' ? props.onMissing : undefined
+      const missing = kind === 'memory' && request.status === 404
+      // The list is a snapshot: retain may replace a memory before its detail is read.
+      // Refresh only that list; bumping the shared reload would retry the retired ID.
+      useEffect(() => { if (missing) onMissing?.() }, [missing, onMissing])
+      if (missing) return h('p', { className: 'hv-notice', role: 'status' }, t('state.memoryUnavailable'))
       if (request.error !== null) return h(Failure, { message: request.error, t })
       if (request.current === false || request.data === null) return null
       return render(request.data)
@@ -698,6 +705,7 @@ window.__ModuleLoader__.load({
                   { label: t('bar.memory'), onClose: close, scrollRef: detailRef, t },
                   h(DetailBody, {
                     key: selectedId, kind: 'memory', bank, id: selectedId, reload, cache, active, onBusy, t,
+                    onMissing: retryList,
                     render: (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
                   }),
                 ),

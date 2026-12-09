@@ -215,6 +215,69 @@ test('filter changes and refreshed totals keep pagination valid in the full pane
   assert.equal(viewer.active().querySelectorAll('.hv-row').length, 20)
 })
 
+test('a retired memory refreshes only the current list without retrying the old ID', async () => {
+  const viewer = await mount({ locale: 'zh' })
+  const fetch = window.fetch
+  const missingId = 'B-m-0'
+  let replaced = false
+  window.fetch = async (url, options) => {
+    const response = await fetch(url, options)
+    if (url.pathname.endsWith('/memory') && url.searchParams.get('id') === missingId) {
+      replaced = true
+      return { ok: false, status: 404, json: async () => ({ error: `Memory unit '${missingId}' not found` }) }
+    }
+    if (replaced && url.pathname.endsWith('/memories')) {
+      const body = await response.json()
+      body.items[0] = { ...body.items[0], id: 'B-replacement', text: 'Updated memory' }
+      return { ...response, json: async () => body }
+    }
+    return response
+  }
+  const start = viewer.requests.length
+  await viewer.row()
+  assert.match(viewer.active().querySelector('aside').textContent, /这条记忆已不存在或已被替换/)
+  assert.match(viewer.active().querySelector('.hv-row').textContent, /Updated memory/)
+  assert.deepEqual(viewer.requests.slice(start).map(url => url.pathname.split('/').at(-1)), ['memory', 'memories'])
+  await viewer.row()
+  assert.equal(viewer.last('memory').searchParams.get('id'), 'B-replacement')
+  assert.equal(viewer.active().querySelector('aside [role="status"]'), null)
+})
+
+test('a server failure opening memory detail remains a generic error', async () => {
+  const viewer = await mount()
+  const fetch = window.fetch
+  window.fetch = async (url, options) => {
+    const response = await fetch(url, options)
+    if (!url.pathname.endsWith('/memory')) return response
+    return { ok: false, status: 502, json: async () => ({ error: 'Hindsight unavailable' }) }
+  }
+  const start = viewer.requests.length
+  await viewer.row()
+  assert.match(viewer.active().querySelector('aside [role="alert"]').textContent, /Hindsight unavailable/)
+  assert.equal(viewer.requests.length - start, 1)
+})
+
+test('a late memory 404 after closing detail does not refresh the list', async () => {
+  const viewer = await mount()
+  const fetch = window.fetch
+  const { promise, resolve } = Promise.withResolvers()
+  let signal
+  window.fetch = (url, options) => {
+    const response = fetch(url, options)
+    if (!url.pathname.endsWith('/memory')) return response
+    signal = options.signal
+    return promise
+  }
+  const start = viewer.requests.length
+  await viewer.row()
+  assert.ok(signal)
+  await viewer.click('Close')
+  assert.equal(signal.aborted, true)
+  await act(async () => resolve({ ok: false, status: 404, json: async () => ({ error: 'Memory unit not found' }) }))
+  assert.equal(viewer.active().querySelector('aside'), null)
+  assert.equal(viewer.requests.length - start, 1)
+})
+
 test('refresh leaves hidden tabs idle and revisiting them fetches the new data once', async () => {
   const viewer = await mount()
   await viewer.click('Documents')

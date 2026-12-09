@@ -1,7 +1,15 @@
 import { ROUTES } from '../../shared/routes.js'
 
 /** @typedef {Record<string, string | number | undefined | null | string[]>} Params */
-/** @typedef {{data: any, error: string | null, loading: boolean, current: boolean}} Result */
+/** @typedef {{data: any, error: string | null, status: number | null, loading: boolean, current: boolean}} Result */
+
+class HttpError extends Error {
+  /** @param {number} status @param {string} message */
+  constructor(status, message) {
+    super(message)
+    this.status = status
+  }
+}
 
 /**
  * A small LRU cache bounded by both entry count and estimated retained text size.
@@ -47,7 +55,7 @@ async function getJson(path, params, signal) {
   const response = await fetch(url, { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' }, signal })
   let body
   try { body = await response.json() } catch { throw new Error(`Invalid JSON response (HTTP ${response.status})`) }
-  if (!response.ok) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
+  if (!response.ok) throw new HttpError(response.status, typeof body?.error === 'string' ? body.error : `HTTP ${response.status}`)
   if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid response object')
   return body
 }
@@ -77,8 +85,8 @@ export async function api(path, params, signal) {
   return { ...first, banks: [...banks.values()], total: banks.size, offset: 0 }
 }
 
-const IDLE = { key: null, data: null, error: null, loading: false }
-const IDLE_RESULT = { data: null, error: null, loading: false, current: false }
+const IDLE = { key: null, data: null, error: null, status: null, loading: false }
+const IDLE_RESULT = { data: null, error: null, status: null, loading: false, current: false }
 
 /** Injectable React keeps the bundle using the Host's instance and hooks testable.
  * @param {typeof import('react')} React
@@ -98,7 +106,7 @@ export function createDataHooks(React) {
     const cache = options?.cache
     const active = options?.active !== false
     const key = params === null ? null : `${path}?${JSON.stringify(params)}#${options?.reload ?? ''}`
-    const [state, setState] = useState(/** @type {{key: string | null, data: any, error: string | null, loading: boolean}} */ (IDLE))
+    const [state, setState] = useState(/** @type {Omit<Result, 'current'> & {key: string | null}} */ (IDLE))
     const paramsRef = useRef(params)
     paramsRef.current = params
     useEffect(() => {
@@ -110,22 +118,22 @@ export function createDataHooks(React) {
       // Tab visibility alone must not refetch a settled request.
       if (state.key === key && !state.loading) return
       const controller = new AbortController()
-      setState((previous) => ({ ...previous, error: null, loading: true }))
+      setState((previous) => ({ ...previous, error: null, status: null, loading: true }))
       api(path, paramsRef.current, controller.signal).then((data) => {
         if (controller.signal.aborted) return
         cache?.set(key, data)
-        setState({ key, data, error: null, loading: false })
+        setState({ key, data, error: null, status: null, loading: false })
       }).catch((error) => {
         if (controller.signal.aborted) return
-        setState({ key, data: null, error: error?.message ?? String(error), loading: false })
+        setState({ key, data: null, error: error?.message ?? String(error), status: error instanceof HttpError ? error.status : null, loading: false })
       })
       return () => controller.abort()
     }, [key, active, cache])
     if (key === null) return IDLE_RESULT
     const cached = cache?.get(key)
-    if (cached !== undefined) return { data: cached, error: null, loading: false, current: true }
+    if (cached !== undefined) return { data: cached, error: null, status: null, loading: false, current: true }
     const current = state.key === key
-    return { data: state.data, error: current ? state.error : null, loading: !current || state.loading, current }
+    return { data: state.data, error: current ? state.error : null, status: current ? state.status : null, loading: !current || state.loading, current }
   }
 
   function useDebounced(value, delay) {

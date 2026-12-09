@@ -17,6 +17,13 @@
   };
 
   // src/client/data.js
+  var HttpError = class extends Error {
+    /** @param {number} status @param {string} message */
+    constructor(status, message) {
+      super(message);
+      this.status = status;
+    }
+  };
   function createDetailCache(maxEntries = 200, maxBytes = 8 * 1024 * 1024) {
     const entries = /* @__PURE__ */ new Map();
     let bytes = 0;
@@ -69,7 +76,7 @@
     } catch {
       throw new Error(`Invalid JSON response (HTTP ${response.status})`);
     }
-    if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : `HTTP ${response.status}`);
+    if (!response.ok) throw new HttpError(response.status, typeof body?.error === "string" ? body.error : `HTTP ${response.status}`);
     if (body === null || typeof body !== "object" || Array.isArray(body)) throw new Error("Invalid response object");
     return body;
   }
@@ -95,8 +102,8 @@
     }
     return { ...first, banks: [...banks.values()], total: banks.size, offset: 0 };
   }
-  var IDLE = { key: null, data: null, error: null, loading: false };
-  var IDLE_RESULT = { data: null, error: null, loading: false, current: false };
+  var IDLE = { key: null, data: null, error: null, status: null, loading: false };
+  var IDLE_RESULT = { data: null, error: null, status: null, loading: false, current: false };
   function createDataHooks(React) {
     const { useState, useEffect, useCallback, useRef } = React;
     function useApi(path, params, options) {
@@ -104,7 +111,7 @@
       const active = options?.active !== false;
       const key = params === null ? null : `${path}?${JSON.stringify(params)}#${options?.reload ?? ""}`;
       const [state, setState] = useState(
-        /** @type {{key: string | null, data: any, error: string | null, loading: boolean}} */
+        /** @type {Omit<Result, 'current'> & {key: string | null}} */
         IDLE
       );
       const paramsRef = useRef(params);
@@ -117,22 +124,22 @@
         if (!active || cache?.has(key)) return;
         if (state.key === key && !state.loading) return;
         const controller = new AbortController();
-        setState((previous) => ({ ...previous, error: null, loading: true }));
+        setState((previous) => ({ ...previous, error: null, status: null, loading: true }));
         api(path, paramsRef.current, controller.signal).then((data) => {
           if (controller.signal.aborted) return;
           cache?.set(key, data);
-          setState({ key, data, error: null, loading: false });
+          setState({ key, data, error: null, status: null, loading: false });
         }).catch((error) => {
           if (controller.signal.aborted) return;
-          setState({ key, data: null, error: error?.message ?? String(error), loading: false });
+          setState({ key, data: null, error: error?.message ?? String(error), status: error instanceof HttpError ? error.status : null, loading: false });
         });
         return () => controller.abort();
       }, [key, active, cache]);
       if (key === null) return IDLE_RESULT;
       const cached = cache?.get(key);
-      if (cached !== void 0) return { data: cached, error: null, loading: false, current: true };
+      if (cached !== void 0) return { data: cached, error: null, status: null, loading: false, current: true };
       const current = state.key === key;
-      return { data: state.data, error: current ? state.error : null, loading: !current || state.loading, current };
+      return { data: state.data, error: current ? state.error : null, status: current ? state.status : null, loading: !current || state.loading, current };
     }
     function useDebounced(value, delay) {
       const [settled, setSettled] = useState(value);
@@ -199,6 +206,7 @@
     "state.empty.pages": "This bank has no pages.",
     "state.empty.page": "This page has no body yet.",
     "state.error": "Request failed: {message}",
+    "state.memoryUnavailable": "This memory is no longer available. Select a memory from the list again.",
     "state.incompatibleHost": "This panel needs UI components unavailable in this DSH version. Update or reload DSH, then refresh this page.",
     "state.noBanks": "Hindsight reported no banks.",
     "page.range": "{from}\u2013{to} of {total}",
@@ -380,6 +388,7 @@
     "state.empty.pages": "\u8FD9\u4E2A\u8BB0\u5FC6\u5E93\u8FD8\u6CA1\u6709\u9875\u9762\u3002",
     "state.empty.page": "\u8FD9\u4E2A\u9875\u9762\u8FD8\u6CA1\u6709\u6B63\u6587\u3002",
     "state.error": "\u8BF7\u6C42\u5931\u8D25\uFF1A{message}",
+    "state.memoryUnavailable": "\u8FD9\u6761\u8BB0\u5FC6\u5DF2\u4E0D\u5B58\u5728\u6216\u5DF2\u88AB\u66FF\u6362\u3002\u8BF7\u4ECE\u5217\u8868\u91CD\u65B0\u9009\u62E9\u3002",
     "state.incompatibleHost": "\u5F53\u524D DSH \u7248\u672C\u7F3A\u5C11\u6B64\u9762\u677F\u6240\u9700\u7684\u754C\u9762\u7EC4\u4EF6\u3002\u8BF7\u66F4\u65B0\u6216\u91CD\u65B0\u52A0\u8F7D DSH\uFF0C\u7136\u540E\u5237\u65B0\u9875\u9762\u3002",
     "state.noBanks": "Hindsight \u6CA1\u6709\u8FD4\u56DE\u4EFB\u4F55\u8BB0\u5FC6\u5E93\u3002",
     "page.range": "\u7B2C {from}\u2013{to} \u6761\uFF0C\u5171 {total} \u6761",
@@ -1878,10 +1887,17 @@ ${description}`)) onConfirm();
           h("div", { className: "hv-detailScroll", ref: scrollRef }, children)
         );
       }
-      function DetailBody({ kind, bank, id, reload, cache, active, onBusy, render, t }) {
+      function DetailBody(props) {
+        const { kind, bank, id, reload, cache, active, onBusy, render, t } = props;
         const path = ROUTES[kind];
         const request = useApi(path, { bank, id }, { reload, cache, active });
         useBusyStatus(path, active, request.loading, onBusy);
+        const onMissing = props.kind === "memory" ? props.onMissing : void 0;
+        const missing = kind === "memory" && request.status === 404;
+        useEffect(() => {
+          if (missing) onMissing?.();
+        }, [missing, onMissing]);
+        if (missing) return h("p", { className: "hv-notice", role: "status" }, t("state.memoryUnavailable"));
         if (request.error !== null) return h(Failure, { message: request.error, t });
         if (request.current === false || request.data === null) return null;
         return render(request.data);
@@ -2061,6 +2077,7 @@ ${description}`)) onConfirm();
                 active,
                 onBusy,
                 t,
+                onMissing: retryList,
                 render: (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t })
               })
             )

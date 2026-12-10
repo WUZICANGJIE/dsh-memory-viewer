@@ -15,7 +15,7 @@
  * the volatile Config fields below pick those writes up without a remount.
  */
 import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -114,15 +114,15 @@ function createSettingsReader(config, getCredentials) {
   }
 
   /**
-   * Server and bank with the layer that supplied each. `withRow: false` shows
-   * what an emptied settings field falls back to.
+   * Server and bank with the layer that supplied each. `row` is the live row
+   * snapshot for a request, or `null` to show what emptied fields fall back to.
    * @param {Record<string, any> | null} file
-   * @param {boolean} withRow
+   * @param {{apiUrl: string, bankId: string} | null} row
    */
-  const locate = (file, withRow) => {
-    /** @returns {{value: string, source: string} | null} */
+  const locate = (file, row) => {
+    /** @param {'apiUrl' | 'bankId'} field @param {string} envName @returns {{value: string, source: string} | null} */
     const pick = (field, envName) => {
-      const fromRow = withRow ? rowValue(config, field) : ''
+      const fromRow = row !== null ? row[field] : ''
       if (fromRow !== '') return { value: fromRow, source: 'settings' }
       const fromEnv = process.env[envName]
       if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env' }
@@ -141,20 +141,26 @@ function createSettingsReader(config, getCredentials) {
     }
   }
 
-  const tokenRef = () => {
-    const ref = rowValue(config, 'apiTokenEnv')
-    return CREDENTIAL_REF.test(ref) ? ref : DEFAULT_TOKEN_REF
-  }
+  const snapshotRow = () => ({
+    apiUrl: rowValue(config, 'apiUrl'),
+    bankId: rowValue(config, 'bankId'),
+    apiTokenEnv: rowValue(config, 'apiTokenEnv'),
+    apiToken: rowValue(config, 'apiToken'),
+  })
+
+  const tokenRef = (rawRef = rowValue(config, 'apiTokenEnv')) =>
+    CREDENTIAL_REF.test(rawRef) ? rawRef : DEFAULT_TOKEN_REF
 
   /**
    * The token and its layer, given an already-resolved credential lookup when a
    * credential service is present.
    * @param {Record<string, any> | null} file
    * @param {string} ref
+   * @param {string} legacyToken
    * @param {boolean} hasCredentials
    * @param {{value?: unknown, source?: unknown} | undefined} hit
    */
-  const finishToken = (file, ref, hasCredentials, hit) => {
+  const finishToken = (file, ref, legacyToken, hasCredentials, hit) => {
     if (hasCredentials) {
       if (typeof hit?.value === 'string' && hit.value !== '') {
         return { value: hit.value, source: 'credential', detail: typeof hit.source === 'string' ? hit.source : null }
@@ -163,15 +169,17 @@ function createSettingsReader(config, getCredentials) {
       const fromEnv = process.env[ref]
       if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env', detail: null }
     }
-    const legacy = rowValue(config, 'apiToken')
-    if (legacy !== '') return { value: legacy, source: 'config', detail: null }
+    if (legacyToken !== '') return { value: legacyToken, source: 'config', detail: null }
     const fromFile = file?.apiToken
     if (typeof fromFile === 'string' && fromFile !== '') return { value: fromFile, source: 'file', detail: null }
     return { value: '', source: 'none', detail: null }
   }
 
   const read = async () => {
-    const ref = tokenRef()
+    // Snapshot all volatile row fields together before awaiting async I/O so a
+    // concurrent settings save cannot pair an old token with a new server URL.
+    const row = snapshotRow()
+    const ref = tokenRef(row.apiTokenEnv)
     const filePromise = readFileConfig()
     const credentials = getCredentials()
     /** @type {Record<string, any> | null} */
@@ -187,8 +195,8 @@ function createSettingsReader(config, getCredentials) {
     } else {
       file = await filePromise
     }
-    const { apiUrl, bankId } = locate(file, true)
-    const token = finishToken(file, ref, credentials !== undefined, hit)
+    const { apiUrl, bankId } = locate(file, row)
+    const token = finishToken(file, ref, row.apiToken, credentials !== undefined, hit)
     return {
       apiUrl: apiUrl.value,
       apiToken: token.value,
@@ -202,13 +210,14 @@ function createSettingsReader(config, getCredentials) {
    * @param {Awaited<ReturnType<typeof read>>} effective
    */
   const describe = async (effective) => {
+    const row = snapshotRow()
     const file = await readFileConfig()
-    const fallback = locate(file, false)
+    const fallback = locate(file, null)
     return {
-      values: { apiUrl: rowValue(config, 'apiUrl'), apiTokenEnv: rowValue(config, 'apiTokenEnv'), bankId: rowValue(config, 'bankId') },
+      values: { apiUrl: row.apiUrl, apiTokenEnv: row.apiTokenEnv, bankId: row.bankId },
       effective: { apiUrl: effective.apiUrl, bankId: effective.bankId, tokenRef: effective.tokenRef, sources: effective.sources },
       fallback: { apiUrl: fallback.apiUrl, bankId: fallback.bankId },
-      legacyToken: rowValue(config, 'apiToken') !== '',
+      legacyToken: row.apiToken !== '',
       configFile: { path: tildePath(configPath()), found: file !== null },
     }
   }
@@ -464,14 +473,29 @@ async function statCandidate(absolutePath, signal) {
   }
 }
 
-/** Read one stat'd candidate sequentially; content withheld when the loader would ignore it as too large. */
-async function readCandidateContent(absolutePath, info, signal) {
-  const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
-  if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+/**
+ * Read one existing candidate from a single open FileHandle so metadata
+ * (`size`, `modifiedAt`) and streamed content always match the same file
+ * version; content is withheld when the loader would ignore it as too large.
+ * @param {string} absolutePath
+ * @param {AbortSignal} signal
+ */
+async function readCandidateContent(absolutePath, signal) {
+  signal.throwIfAborted()
+  let handle = null
+  let streamCreated = false
   try {
+    handle = await open(absolutePath, 'r')
+    const info = await handle.stat()
+    signal.throwIfAborted()
+    if (info.isFile() === false) return null
+    const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
+    if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
     const parts = []
     let bytes = 0
-    for await (const chunk of createReadStream(absolutePath, { encoding: 'utf8', signal })) {
+    const stream = createReadStream(absolutePath, { fd: handle, autoClose: true, encoding: 'utf8', signal })
+    streamCreated = true
+    for await (const chunk of stream) {
       bytes += Buffer.byteLength(chunk, 'utf8')
       if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
       parts.push(chunk)
@@ -480,6 +504,8 @@ async function readCandidateContent(absolutePath, info, signal) {
   } catch {
     signal.throwIfAborted()
     return null
+  } finally {
+    if (handle !== null && !streamCreated) await handle.close().catch(() => {})
   }
 }
 
@@ -504,39 +530,34 @@ async function discoverInstructions(cwd, signal) {
     }
   }
   const seen = new Set()
-  /** @type {{path: string, groupIndex: number, scope: string, displayPath: string}[]} */
-  const candidates = []
-  for (let groupIndex = 0; groupIndex < groups.length; groupIndex++) {
-    const group = groups[groupIndex]
+  const files = []
+  // Probe one directory group at a time concurrently so a cancelled scan stops
+  // before queueing stats for deeper directories, then stream existing files
+  // sequentially from a single open handle per file.
+  for (const group of groups) {
+    signal.throwIfAborted()
+    const groupCandidates = []
     for (const path of group.paths) {
       if (seen.has(path)) continue
       seen.add(path)
-      candidates.push({ path, groupIndex, scope: group.scope, displayPath: group.display(path) })
+      groupCandidates.push({ path, scope: group.scope, displayPath: group.display(path) })
     }
-  }
-  // Stat all candidates concurrently, then stream existing files sequentially so
-  // an aborted request cancels the active file and skips later files.
-  const infos = await Promise.all(candidates.map((candidate) => statCandidate(candidate.path, signal)))
-  signal.throwIfAborted()
-  const files = []
-  let activeGroup = -1
-  /** @type {Map<string, string>} */
-  let kept = new Map()
-  for (let index = 0; index < candidates.length; index++) {
-    const info = infos[index]
-    if (info === null) continue
+    if (groupCandidates.length === 0) continue
+    const infos = await Promise.all(groupCandidates.map((candidate) => statCandidate(candidate.path, signal)))
     signal.throwIfAborted()
-    const candidate = candidates[index]
-    if (candidate.groupIndex !== activeGroup) {
-      activeGroup = candidate.groupIndex
-      kept = new Map()
+    /** @type {Map<string, string>} */
+    const kept = new Map()
+    for (let index = 0; index < groupCandidates.length; index++) {
+      if (infos[index] === null) continue
+      signal.throwIfAborted()
+      const candidate = groupCandidates[index]
+      const file = await readCandidateContent(candidate.path, signal)
+      if (file === null) continue
+      const trimmed = file.content?.trim()
+      const original = trimmed === undefined ? undefined : kept.get(trimmed)
+      if (trimmed !== undefined && original === undefined) kept.set(trimmed, candidate.displayPath)
+      files.push({ ...file, scope: candidate.scope, displayPath: candidate.displayPath, duplicateOf: original ?? null })
     }
-    const file = await readCandidateContent(candidate.path, info, signal)
-    if (file === null) continue
-    const trimmed = file.content?.trim()
-    const original = trimmed === undefined ? undefined : kept.get(trimmed)
-    if (trimmed !== undefined && original === undefined) kept.set(trimmed, candidate.displayPath)
-    files.push({ ...file, scope: candidate.scope, displayPath: candidate.displayPath, duplicateOf: original ?? null })
   }
   return {
     dshHome: formatUser(dshHome),

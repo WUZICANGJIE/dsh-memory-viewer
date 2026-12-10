@@ -24,16 +24,38 @@
       this.status = status;
     }
   };
+  function estimateJsonStringBytes(str, byteLimit) {
+    let bytes = 4;
+    if (bytes > byteLimit) return bytes;
+    const len = str.length;
+    if (bytes + len * 2 > byteLimit) return bytes + len * 2;
+    for (let i = 0; i < len; i++) {
+      const code = str.charCodeAt(i);
+      if (code === 34 || code === 92 || code === 8 || code === 9 || code === 10 || code === 12 || code === 13) {
+        bytes += 4;
+      } else if (code < 32) {
+        bytes += 12;
+      } else {
+        bytes += 2;
+      }
+      if (bytes > byteLimit) return bytes;
+    }
+    return bytes;
+  }
   function estimateJsonBytes(value, limit, depth = 0) {
     if (depth > 64) return limit + 1;
     if (value === null || value === void 0) return 8;
     const type = typeof value;
-    if (type === "string") return (
+    if (type === "string") return estimateJsonStringBytes(
       /** @type {string} */
-      (value.length + 2) * 2
+      value,
+      limit
     );
-    if (type === "number") return 16;
-    if (type === "boolean") return 10;
+    if (type === "number") return Number.isFinite(
+      /** @type {number} */
+      value
+    ) ? String(value).length * 2 : 8;
+    if (type === "boolean") return value ? 8 : 10;
     if (type !== "object") return 0;
     let total = 4;
     if (Array.isArray(value)) {
@@ -51,7 +73,9 @@
       if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
       const prop = record[key];
       if (prop === void 0) continue;
-      total += (key.length + 4) * 2 + estimateJsonBytes(prop, limit - total, depth + 1);
+      total += estimateJsonStringBytes(key, limit - total) + 4;
+      if (total > limit) return total;
+      total += estimateJsonBytes(prop, limit - total, depth + 1);
       if (total > limit) return total;
     }
     return total;
@@ -888,7 +912,8 @@
             setNotice("notApplied");
             return;
           }
-          await reloadInfo(served);
+          const uncontested = (memory?.started(namespace) ?? 0) === mark;
+          await reloadInfo(uncontested ? served : void 0);
           if (!active()) return;
           await check((outcome) => (memory?.started(namespace) ?? 0) === mark && outcome.apiUrl === served.effective.apiUrl && outcome.bankId === served.effective.bankId);
         } catch {
@@ -2701,12 +2726,12 @@ ${description}`)) onConfirm();
             ];
           }
           function instructionsIntro() {
-            const files = instructions?.files ?? null;
-            const loaded2 = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false);
+            const fileCount = instructions?.fileCount ?? null;
+            const loadedBytes = instructions?.loadedBytes ?? null;
             const project = instructions?.projectRoot ?? null;
             return [
-              h("span", { key: "files", className: "hv-stat" }, h("b", null, formatCount(files?.length)), ` ${t(files?.length === 1 ? "stat.file" : "stat.files")}`),
-              h("span", { key: "loaded", className: "hv-stat" }, `${t("stat.loaded")} `, h("b", null, loaded2 === null ? "\u2014" : formatBytes(loaded2.reduce((sum, file) => sum + file.size, 0)))),
+              h("span", { key: "files", className: "hv-stat" }, h("b", null, formatCount(fileCount)), ` ${t(fileCount === 1 ? "stat.file" : "stat.files")}`),
+              h("span", { key: "loaded", className: "hv-stat" }, `${t("stat.loaded")} `, h("b", null, loadedBytes === null ? "\u2014" : formatBytes(loadedBytes))),
               instructions === null ? null : project === null ? h("span", { key: "project", className: "hv-stat" }, t("instructions.userOnly")) : h("span", { key: "project", className: "hv-stat", title: project }, `${t("stat.project")} `, h("b", null, baseName(project)))
             ];
           }
@@ -2764,7 +2789,15 @@ ${description}`)) onConfirm();
         },
         (previous, next) => previous.active === false && next.active === false
       );
-      function Viewer({ t, settings }) {
+      function Viewer({ t: hostT, settings }) {
+        const localeKey = `${hostT("title")}\0${hostT("tab.memories")}\0${hostT("state.valid")}`;
+        const t = useMemo(
+          () => (
+            /** @type {Translate} */
+            ((key, params) => hostT(key, params))
+          ),
+          [hostT, localeKey]
+        );
         const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get);
         const panelPrefix = React.useId();
         const [bank, setBank] = useState(readStoredBank);
@@ -2863,6 +2896,25 @@ ${description}`)) onConfirm();
           () => [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null),
           [bank, banksRequest.error, overview.error]
         );
+        const headerInstructions = useMemo(() => {
+          const data = instructions.data;
+          if (data === null) return null;
+          const files = Array.isArray(data.files) ? data.files : null;
+          let loadedBytes = null;
+          if (files !== null) {
+            loadedBytes = 0;
+            for (const file of files) {
+              if (file.duplicateOf === null && file.tooLarge === false) loadedBytes += file.size;
+            }
+          }
+          return {
+            cwd: data.cwd ?? null,
+            projectRoot: data.projectRoot ?? null,
+            directories: data.directories,
+            fileCount: files === null ? null : files.length,
+            loadedBytes
+          };
+        }, [instructions.data]);
         const header = useMemo(
           () => h(PageHeader, {
             panelPrefix,
@@ -2878,11 +2930,11 @@ ${description}`)) onConfirm();
             onBank: chooseBank,
             onRefresh: refresh,
             onSettings: openSettings,
-            instructions: instructions.data,
+            instructions: headerInstructions,
             onDirectory: setDirectory,
             t
           }),
-          [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, instructions.data, t]
+          [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
         );
         const renderTab = (id) => {
           const shared = { header, bank, t, reload, cache, active: tab === id, onBusy };

@@ -1360,12 +1360,12 @@ window.__ModuleLoader__.load({
       }
 
       function instructionsIntro() {
-        const files = instructions?.files ?? null
-        const loaded = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false)
+        const fileCount = instructions?.fileCount ?? null
+        const loadedBytes = instructions?.loadedBytes ?? null
         const project = instructions?.projectRoot ?? null
         return [
-          h('span', { key: 'files', className: 'hv-stat' }, h('b', null, formatCount(files?.length)), ` ${t(files?.length === 1 ? 'stat.file' : 'stat.files')}`),
-          h('span', { key: 'loaded', className: 'hv-stat' }, `${t('stat.loaded')} `, h('b', null, loaded === null ? '—' : formatBytes(loaded.reduce((sum, file) => sum + file.size, 0)))),
+          h('span', { key: 'files', className: 'hv-stat' }, h('b', null, formatCount(fileCount)), ` ${t(fileCount === 1 ? 'stat.file' : 'stat.files')}`),
+          h('span', { key: 'loaded', className: 'hv-stat' }, `${t('stat.loaded')} `, h('b', null, loadedBytes === null ? '—' : formatBytes(loadedBytes))),
           instructions === null
             ? null
             : project === null
@@ -1441,7 +1441,15 @@ window.__ModuleLoader__.load({
     /** The panel page: one kept-alive page per visited tab, sharing a heading.
      * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}}} props
      */
-    function Viewer({ t, settings }) {
+    function Viewer({ t: hostT, settings }) {
+      // Host `locale.bind()` returns a stable function across language switches.
+      // Derive a lightweight locale key so memoized labels/headers invalidate
+      // immediately when the active language changes without extra renders otherwise.
+      const localeKey = `${hostT('title')}\0${hostT('tab.memories')}\0${hostT('state.valid')}`
+      const t = useMemo(
+        () => /** @type {Translate} */ ((key, params) => hostT(key, params)),
+        [hostT, localeKey],
+      )
       const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get)
       const panelPrefix = React.useId()
       const [bank, setBank] = useState(readStoredBank)
@@ -1543,6 +1551,26 @@ window.__ModuleLoader__.load({
         [bank, banksRequest.error, overview.error],
       )
 
+      const headerInstructions = useMemo(() => {
+        const data = instructions.data
+        if (data === null) return null
+        const files = Array.isArray(data.files) ? data.files : null
+        let loadedBytes = null
+        if (files !== null) {
+          loadedBytes = 0
+          for (const file of files) {
+            if (file.duplicateOf === null && file.tooLarge === false) loadedBytes += file.size
+          }
+        }
+        return {
+          cwd: data.cwd ?? null,
+          projectRoot: data.projectRoot ?? null,
+          directories: data.directories,
+          fileCount: files === null ? null : files.length,
+          loadedBytes,
+        }
+      }, [instructions.data])
+
       const header = useMemo(
         () =>
           h(PageHeader, {
@@ -1559,11 +1587,11 @@ window.__ModuleLoader__.load({
             onBank: chooseBank,
             onRefresh: refresh,
             onSettings: openSettings,
-            instructions: instructions.data,
+            instructions: headerInstructions,
             onDirectory: setDirectory,
             t,
           }),
-        [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, instructions.data, t],
+        [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t],
       )
 
       const renderTab = (id) => {

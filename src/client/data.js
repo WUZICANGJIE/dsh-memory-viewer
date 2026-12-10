@@ -12,6 +12,34 @@ class HttpError extends Error {
 }
 
 /**
+ * UTF-16 byte width of a JSON-serialized string (including surrounding quotes
+ * and escape expansion for `"`, `\`, and control characters), bailing out early
+ * once `byteLimit` is exceeded.
+ * @param {string} str
+ * @param {number} byteLimit
+ * @returns {number}
+ */
+function estimateJsonStringBytes(str, byteLimit) {
+  let bytes = 4 // opening and closing quotes
+  if (bytes > byteLimit) return bytes
+  const len = str.length
+  // Fast upper-bound rejection: each code unit contributes at least 2 bytes.
+  if (bytes + len * 2 > byteLimit) return bytes + len * 2
+  for (let i = 0; i < len; i++) {
+    const code = str.charCodeAt(i)
+    if (code === 34 || code === 92 || code === 8 || code === 9 || code === 10 || code === 12 || code === 13) {
+      bytes += 4
+    } else if (code < 32) {
+      bytes += 12 // \u00xx
+    } else {
+      bytes += 2
+    }
+    if (bytes > byteLimit) return bytes
+  }
+  return bytes
+}
+
+/**
  * Conservative UTF-16 byte estimate for a JSON-compatible value, bailing out
  * early once `limit` is exceeded so large payloads avoid allocating a full
  * `JSON.stringify` copy just to check or measure cache budget.
@@ -24,9 +52,9 @@ function estimateJsonBytes(value, limit, depth = 0) {
   if (depth > 64) return limit + 1
   if (value === null || value === undefined) return 8
   const type = typeof value
-  if (type === 'string') return (/** @type {string} */ (value).length + 2) * 2
-  if (type === 'number') return 16
-  if (type === 'boolean') return 10
+  if (type === 'string') return estimateJsonStringBytes(/** @type {string} */ (value), limit)
+  if (type === 'number') return Number.isFinite(/** @type {number} */ (value)) ? String(value).length * 2 : 8
+  if (type === 'boolean') return value ? 8 : 10
   if (type !== 'object') return 0
   let total = 4
   if (Array.isArray(value)) {
@@ -41,7 +69,9 @@ function estimateJsonBytes(value, limit, depth = 0) {
     if (!Object.prototype.hasOwnProperty.call(record, key)) continue
     const prop = record[key]
     if (prop === undefined) continue
-    total += (key.length + 4) * 2 + estimateJsonBytes(prop, limit - total, depth + 1)
+    total += estimateJsonStringBytes(key, limit - total) + 4
+    if (total > limit) return total
+    total += estimateJsonBytes(prop, limit - total, depth + 1)
     if (total > limit) return total
   }
   return total

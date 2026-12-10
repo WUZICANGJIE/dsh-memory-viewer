@@ -376,7 +376,9 @@ export function createSettingsPage(React, P) {
         const served = await settledInfo(saved, active)
         if (!active()) return
         if (served === null) { setNotice('notApplied'); return }
-        await reloadInfo(served)
+        // Only reuse `served` if no other editor started a write or token removal meanwhile.
+        const uncontested = (memory?.started(namespace) ?? 0) === mark
+        await reloadInfo(uncontested ? served : undefined)
         if (!active()) return
         // Report only a test of this save: same served connection, no write since.
         await check((outcome) => (memory?.started(namespace) ?? 0) === mark &&

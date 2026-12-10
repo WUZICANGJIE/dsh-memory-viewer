@@ -17,6 +17,13 @@ export type DetailProps = Omit<TabProps, 'header'> & { id: string } & (
   | { kind: 'document'; render: (document: Document) => ReactNode }
   | { kind: 'page'; render: (page: Page) => ReactNode }
 )
+export interface HeaderInstructionsSummary {
+  cwd: string | null
+  projectRoot: string | null
+  directories: InstructionSet['directories']
+  fileCount: number | null
+  loadedBytes: number | null
+}
 export interface HeaderProps {
   bank: string | null
   banks: Bank[] | null
@@ -30,7 +37,7 @@ export interface HeaderProps {
   onBank: (bank: string) => void
   onRefresh: () => void
   onSettings: (() => void) | null
-  instructions: InstructionSet | null
+  instructions: HeaderInstructionsSummary | null
   onDirectory: (cwd: string) => void
   t: Translate
   panelPrefix: string

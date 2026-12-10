@@ -189,9 +189,14 @@ test('detail cache estimates byte budgets without JSON.stringify allocation and 
   assert.ok(cache.bytes > 0 && cache.bytes <= 256)
   cache.set('oversized', { text: 'x'.repeat(200) })
   assert.equal(cache.has('oversized'), false)
-  // JSON escape expansion (e.g. quotes, backslashes, newlines, control chars) counts against budget.
+  // JSON escape expansion (e.g. quotes, backslashes, newlines, control chars, lone surrogates) counts against budget.
   cache.set('escaped', { text: '\n'.repeat(60) })
   assert.equal(cache.has('escaped'), false)
+  cache.set('lone-surrogates', { text: '\ud800'.repeat(60) })
+  assert.equal(cache.has('lone-surrogates'), false)
+  // Valid surrogate pairs stay 2 UTF-16 code units (not expanded to \uXXXX).
+  cache.set('emoji-pair', { text: '😀'.repeat(20) })
+  assert.equal(cache.has('emoji-pair'), true)
   // Deeply nested or cyclic payloads are rejected safely without overflowing.
   const cycle = {}
   cycle.self = cycle

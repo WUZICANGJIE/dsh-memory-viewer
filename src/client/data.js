@@ -31,6 +31,18 @@ function estimateJsonStringBytes(str, byteLimit) {
       bytes += 4
     } else if (code < 32) {
       bytes += 12 // \u00xx
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      // Valid surrogate pair serializes as 2 UTF-16 code units (4 bytes); lone surrogates escape to \uXXXX (12 bytes).
+      if (code <= 0xdbff && i + 1 < len) {
+        const next = str.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          bytes += 4
+          i++
+          if (bytes > byteLimit) return bytes
+          continue
+        }
+      }
+      bytes += 12
     } else {
       bytes += 2
     }

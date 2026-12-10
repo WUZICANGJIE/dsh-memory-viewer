@@ -35,6 +35,17 @@
         bytes += 4;
       } else if (code < 32) {
         bytes += 12;
+      } else if (code >= 55296 && code <= 57343) {
+        if (code <= 56319 && i + 1 < len) {
+          const next = str.charCodeAt(i + 1);
+          if (next >= 56320 && next <= 57343) {
+            bytes += 4;
+            i++;
+            if (bytes > byteLimit) return bytes;
+            continue;
+          }
+        }
+        bytes += 12;
       } else {
         bytes += 2;
       }

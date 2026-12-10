@@ -175,10 +175,9 @@ function createSettingsReader(config, getCredentials) {
     return { value: '', source: 'none', detail: null }
   }
 
-  const read = async () => {
+  const read = async (row = snapshotRow()) => {
     // Snapshot all volatile row fields together before awaiting async I/O so a
     // concurrent settings save cannot pair an old token with a new server URL.
-    const row = snapshotRow()
     const ref = tokenRef(row.apiTokenEnv)
     const filePromise = readFileConfig()
     const credentials = getCredentials()
@@ -208,9 +207,9 @@ function createSettingsReader(config, getCredentials) {
 
   /** What the settings page shows from this request's resolved settings.
    * @param {Awaited<ReturnType<typeof read>>} effective
+   * @param {ReturnType<typeof snapshotRow>} [row]
    */
-  const describe = async (effective) => {
-    const row = snapshotRow()
+  const describe = async (effective, row = snapshotRow()) => {
     const file = await readFileConfig()
     const fallback = locate(file, null)
     return {
@@ -221,7 +220,7 @@ function createSettingsReader(config, getCredentials) {
       configFile: { path: tildePath(configPath()), found: file !== null },
     }
   }
-  return Object.assign(read, { describe, tokenRef })
+  return Object.assign(read, { describe, snapshotRow, tokenRef })
 }
 
 // ------------------------------------------------------------------- upstream ---
@@ -474,39 +473,50 @@ async function statCandidate(absolutePath, signal) {
 }
 
 /**
- * Read one existing candidate from a single open FileHandle so metadata
- * (`size`, `modifiedAt`) and streamed content always match the same file
- * version; content is withheld when the loader would ignore it as too large.
+ * Read one existing candidate from a single open FileHandle and verify its
+ * metadata did not change mid-read (retrying once on an in-place overwrite or
+ * replacement) so `size`, `modifiedAt`, and streamed content match one version;
+ * content is withheld when the loader would ignore it as too large.
  * @param {string} absolutePath
  * @param {AbortSignal} signal
  */
 async function readCandidateContent(absolutePath, signal) {
-  signal.throwIfAborted()
-  let handle = null
-  let streamCreated = false
-  try {
-    handle = await open(absolutePath, 'r')
-    const info = await handle.stat()
+  for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted()
-    if (info.isFile() === false) return null
-    const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
-    if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
-    const parts = []
-    let bytes = 0
-    const stream = createReadStream(absolutePath, { fd: handle, autoClose: true, encoding: 'utf8', signal })
-    streamCreated = true
-    for await (const chunk of stream) {
-      bytes += Buffer.byteLength(chunk, 'utf8')
-      if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
-      parts.push(chunk)
+    let handle = null
+    let streamCreated = false
+    try {
+      handle = await open(absolutePath, 'r')
+      const info = await handle.stat()
+      signal.throwIfAborted()
+      if (info.isFile() === false) return null
+      const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
+      if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+      const parts = []
+      let bytes = 0
+      const stream = createReadStream(absolutePath, { fd: handle, autoClose: true, encoding: 'utf8', signal })
+      streamCreated = true
+      for await (const chunk of stream) {
+        bytes += Buffer.byteLength(chunk, 'utf8')
+        if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+        parts.push(chunk)
+      }
+      const after = await statOrNull(absolutePath, signal)
+      signal.throwIfAborted()
+      const changed = after !== null && (after.ino !== info.ino || after.size !== info.size || after.mtimeMs !== info.mtimeMs)
+      if (changed) {
+        if (attempt === 0) continue
+        return null
+      }
+      return { ...file, content: parts.join(''), tooLarge: false }
+    } catch {
+      signal.throwIfAborted()
+      return null
+    } finally {
+      if (handle !== null && !streamCreated) await handle.close().catch(() => {})
     }
-    return { ...file, content: parts.join(''), tooLarge: false }
-  } catch {
-    signal.throwIfAborted()
-    return null
-  } finally {
-    if (handle !== null && !streamCreated) await handle.close().catch(() => {})
   }
+  return null
 }
 
 /**
@@ -865,11 +875,12 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
     // What the settings page needs to draw its fields: the row's own values,
     // what each empty field falls back to, and where the token comes from.
     route(ROUTES.settings, async ({ signal, setSecret }) => {
-      const ref = readSettings.tokenRef()
-      const [settings, owner] = await Promise.all([readSettings(), describeOwner(ref)])
+      const row = readSettings.snapshotRow()
+      const ref = readSettings.tokenRef(row.apiTokenEnv)
+      const [settings, owner] = await Promise.all([readSettings(row), describeOwner(ref)])
       setSecret(settings.apiToken)
       signal.throwIfAborted()
-      const described = await readSettings.describe(settings)
+      const described = await readSettings.describe(settings, row)
       return { status: 200, body: { ...described, ...owner } }
     }, { needsSettings: false }),
 

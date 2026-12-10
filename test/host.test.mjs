@@ -429,50 +429,70 @@ test('gzip accepts duplicate Accept-Encoding entries and serves small responses 
   assert.equal(Number(small.headers['content-length']), Buffer.byteLength(JSON.stringify(small.body)))
 })
 
-test('settings read snapshots URL and credential ref together across concurrent config changes', async () => {
-  const config = { apiUrl: 'http://service-a.test', bankId: 'bank-a', apiTokenEnv: 'REF_A' }
-  const gate = Promise.withResolvers()
+test('settings read and /settings snapshot URL and credential ref together across live config mutations', async () => {
+  const config = { apiUrl: 'http://service-a.test', apiToken: '', bankId: 'bank-a', apiTokenEnv: 'REF_A' }
+  const resolveGate = Promise.withResolvers()
+  const describeGate = Promise.withResolvers()
   const resolvedRefs = []
-  const host = mount(config, {
+  const host = fetchHost()
+  const services = {
     credentials: {
       resolve: async (ref) => {
         resolvedRefs.push(ref)
-        await gate.promise
+        await resolveGate.promise
         return { value: `tok-${ref}`, source: 'store' }
       },
+      describe: async (ref) => {
+        await describeGate.promise
+        return { exists: true, owner: ref === 'REF_A' ? 'owner-a' : 'owner-b' }
+      },
     },
-  })
+  }
+  apply({ ...host.ctx, get: (name) => services[name] }, config)
+
   const seen = []
   globalThis.fetch = async (url, init) => {
     seen.push({ url: String(url), auth: init.headers.authorization })
     return json({ total_nodes: 1 })
   }
-  const pending = host.request('overview')
-  // Wait for credential resolution to start, then mutate config to server B + REF_B.
+  const pendingOverview = host.request('overview')
+  const pendingSettings = host.request('settings')
   await new Promise((r) => setImmediate(r))
+  // Mutate the live config object held by the plugin while async lookups are pending.
   config.apiUrl = 'http://service-b.test'
   config.bankId = 'bank-b'
   config.apiTokenEnv = 'REF_B'
-  gate.resolve()
-  const result = await pending
-  assert.equal(result.status, 200)
-  assert.deepEqual(resolvedRefs, ['REF_A'])
+  resolveGate.resolve()
+  describeGate.resolve()
+  const [overviewRes, settingsRes] = await Promise.all([pendingOverview, pendingSettings])
+  assert.equal(overviewRes.status, 200)
+  assert.deepEqual(resolvedRefs, ['REF_A', 'REF_A'])
   assert.deepEqual(seen, [{ url: 'http://service-a.test/v1/default/banks/bank-a/stats?refresh=false', auth: 'Bearer tok-REF_A' }])
+  assert.equal(settingsRes.status, 200)
+  assert.equal(settingsRes.body.values.apiUrl, 'http://service-a.test')
+  assert.equal(settingsRes.body.values.apiTokenEnv, 'REF_A')
+  assert.equal(settingsRes.body.effective.apiUrl, 'http://service-a.test')
+  assert.equal(settingsRes.body.effective.tokenRef, 'REF_A')
 })
 
-test('instructions metadata size matches the streamed file version even if modified mid-scan', async t => {
+test('instructions metadata size matches the streamed file version even if modified mid-scan or in-place', async t => {
   const { project, host } = await instructionFixture(t)
   const first = join(project, 'AGENTS.md')
   const second = join(project, 'CLAUDE.md')
-  await writeFile(first, 'first')
+  await writeFile(first, '1')
   await writeFile(second, '1')
 
   const openStream = fs.createReadStream
-  let mutated = false
+  let mutatedFirst = false
+  let mutatedSecond = false
   const spy = t.mock.method(fs, 'createReadStream', (path, options) => {
-    if (path === first && !mutated) {
-      mutated = true
-      // Mutate the second file synchronously before it is opened for reading.
+    if (path === first && !mutatedFirst) {
+      mutatedFirst = true
+      // Overwrite the currently opened file in place after handle.stat() and before reading.
+      fs.writeFileSync(first, '12345678')
+    }
+    if (path === first && !mutatedSecond) {
+      mutatedSecond = true
       fs.writeFileSync(second, '123456789012345678')
     }
     return openStream(path, options)
@@ -482,7 +502,11 @@ test('instructions metadata size matches the streamed file version even if modif
 
   const result = await host.request('instructions')
   assert.equal(result.status, 200)
+  const firstEntry = result.body.files.find((f) => f.displayPath === 'AGENTS.md')
   const secondEntry = result.body.files.find((f) => f.displayPath === 'CLAUDE.md')
+  assert.ok(firstEntry)
+  assert.equal(firstEntry.content, '12345678')
+  assert.equal(firstEntry.size, 8)
   assert.ok(secondEntry)
   assert.equal(secondEntry.content, '123456789012345678')
   assert.equal(secondEntry.size, 18)

@@ -494,21 +494,25 @@ async function readCandidateContent(absolutePath, signal) {
       if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
       const parts = []
       let bytes = 0
+      let tooLarge = false
       const stream = createReadStream(absolutePath, { fd: handle, autoClose: true, encoding: 'utf8', signal })
       streamCreated = true
       for await (const chunk of stream) {
         bytes += Buffer.byteLength(chunk, 'utf8')
-        if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+        if (bytes > MAX_INSTRUCTION_BYTES) {
+          tooLarge = true
+          break
+        }
         parts.push(chunk)
       }
       const after = await statOrNull(absolutePath, signal)
       signal.throwIfAborted()
-      const changed = after !== null && (after.ino !== info.ino || after.size !== info.size || after.mtimeMs !== info.mtimeMs)
+      const changed = after === null || after.ino !== info.ino || after.size !== info.size || after.mtimeMs !== info.mtimeMs
       if (changed) {
         if (attempt === 0) continue
         return null
       }
-      return { ...file, content: parts.join(''), tooLarge: false }
+      return tooLarge ? { ...file, content: null, tooLarge: true } : { ...file, content: parts.join(''), tooLarge: false }
     } catch {
       signal.throwIfAborted()
       return null

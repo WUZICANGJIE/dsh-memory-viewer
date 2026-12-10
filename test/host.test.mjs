@@ -511,3 +511,37 @@ test('instructions metadata size matches the streamed file version even if modif
   assert.equal(secondEntry.content, '123456789012345678')
   assert.equal(secondEntry.size, 18)
 })
+
+test('instructions skips deleted files and retries when a file grows past the limit mid-read', async t => {
+  const { project, host } = await instructionFixture(t)
+  const grown = join(project, 'AGENTS.md')
+  const removed = join(project, 'CLAUDE.md')
+  await writeFile(grown, '1')
+  await writeFile(removed, 'temp')
+
+  const openStream = fs.createReadStream
+  let grewOnce = false
+  let removedOnce = false
+  const spy = t.mock.method(fs, 'createReadStream', (path, options) => {
+    if (path === grown && !grewOnce) {
+      grewOnce = true
+      fs.writeFileSync(grown, 'x'.repeat(1024 * 1024 + 1))
+    }
+    if (path === removed && !removedOnce) {
+      removedOnce = true
+      fs.unlinkSync(removed)
+    }
+    return openStream(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+
+  const result = await host.request('instructions')
+  assert.equal(result.status, 200)
+  const grownEntry = result.body.files.find((f) => f.displayPath === 'AGENTS.md')
+  assert.ok(grownEntry)
+  assert.equal(grownEntry.tooLarge, true)
+  assert.equal(grownEntry.size, 1024 * 1024 + 1)
+  assert.equal(grownEntry.content, null)
+  assert.equal(result.body.files.find((f) => f.displayPath === 'CLAUDE.md'), undefined)
+})

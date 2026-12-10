@@ -24,6 +24,38 @@
       this.status = status;
     }
   };
+  function estimateJsonBytes(value, limit, depth = 0) {
+    if (depth > 64) return limit + 1;
+    if (value === null || value === void 0) return 8;
+    const type = typeof value;
+    if (type === "string") return (
+      /** @type {string} */
+      (value.length + 2) * 2
+    );
+    if (type === "number") return 16;
+    if (type === "boolean") return 10;
+    if (type !== "object") return 0;
+    let total = 4;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        total += estimateJsonBytes(value[i], limit - total, depth + 1) + 2;
+        if (total > limit) return total;
+      }
+      return total;
+    }
+    const record = (
+      /** @type {Record<string, unknown>} */
+      value
+    );
+    for (const key in record) {
+      if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+      const prop = record[key];
+      if (prop === void 0) continue;
+      total += (key.length + 4) * 2 + estimateJsonBytes(prop, limit - total, depth + 1);
+      if (total > limit) return total;
+    }
+    return total;
+  }
   function createDetailCache(maxEntries = 200, maxBytes = 8 * 1024 * 1024) {
     const entries = /* @__PURE__ */ new Map();
     let bytes = 0;
@@ -51,7 +83,9 @@
       },
       set(key, value) {
         remove(key);
-        const size = JSON.stringify(value).length * 2 + key.length * 2;
+        const keyBytes = key.length * 2;
+        if (keyBytes > maxBytes) return;
+        const size = keyBytes + estimateJsonBytes(value, maxBytes - keyBytes);
         if (size > maxBytes) return;
         entries.set(key, { value, bytes: size });
         bytes += size;
@@ -854,7 +888,7 @@
             setNotice("notApplied");
             return;
           }
-          await reloadInfo();
+          await reloadInfo(served);
           if (!active()) return;
           await check((outcome) => (memory?.started(namespace) ?? 0) === mark && outcome.apiUrl === served.effective.apiUrl && outcome.bankId === served.effective.bankId);
         } catch {
@@ -1172,7 +1206,11 @@ ${description}`)) onConfirm();
       useEffect(() => () => {
         mounted.current = false;
       }, []);
-      const reloadInfo = useCallback(async () => {
+      const reloadInfo = useCallback(async (next) => {
+        if (next !== void 0) {
+          if (mounted.current && current()) setState({ info: next });
+          return next;
+        }
         try {
           const info = (
             /** @type {SettingsInfo} */
@@ -1628,6 +1666,20 @@ ${description}`)) onConfirm();
       const readStoredBank = () => readStored(BANK_STORAGE_KEY);
       const storeBank = (value) => store(BANK_STORAGE_KEY, value);
       const dateFormats = /* @__PURE__ */ new Map();
+      let numberFormat = null;
+      let cachedYear = 0;
+      let cachedYearStart = 0;
+      let cachedYearEnd = 0;
+      function currentYear() {
+        const now = Date.now();
+        if (now < cachedYearStart || now >= cachedYearEnd) {
+          const current = new Date(now);
+          cachedYear = current.getFullYear();
+          cachedYearStart = new Date(cachedYear, 0, 1).getTime();
+          cachedYearEnd = new Date(cachedYear + 1, 0, 1).getTime();
+        }
+        return cachedYear;
+      }
       function dateFormat(kind) {
         let format = dateFormats.get(kind);
         if (format === void 0) {
@@ -1642,6 +1694,9 @@ ${description}`)) onConfirm();
         const date = new Date(value);
         return Number.isNaN(date.getTime()) ? null : date;
       }
+      function formatShortDate(date) {
+        return dateFormat(date.getFullYear() === currentYear() ? "short" : "date").format(date);
+      }
       function formatTime(value) {
         if (typeof value !== "string" || value === "") return "\u2014";
         const date = parseTime(value);
@@ -1650,12 +1705,12 @@ ${description}`)) onConfirm();
       function formatShortTime(value) {
         if (typeof value !== "string" || value === "") return "\u2014";
         const date = parseTime(value);
-        if (date === null) return value;
-        return dateFormat(date.getFullYear() === (/* @__PURE__ */ new Date()).getFullYear() ? "short" : "date").format(date);
+        return date === null ? value : formatShortDate(date);
       }
       function formatCount(value) {
         if (typeof value !== "number" || Number.isFinite(value) === false) return "\u2014";
-        return value.toLocaleString();
+        numberFormat ??= new Intl.NumberFormat();
+        return numberFormat.format(value);
       }
       function formatBytes(value) {
         if (typeof value !== "number" || Number.isFinite(value) === false) return "\u2014";
@@ -1698,39 +1753,42 @@ ${description}`)) onConfirm();
           )
         );
       }
-      function Dropdown({ label, value, items, onChange, disabled }) {
-        const [open, setOpen] = useState(false);
-        const current = items.find((item) => item.id === value);
-        return h(P.Menu, {
-          open,
-          onClose: () => setOpen(false),
-          portal: true,
-          autoFocus: true,
-          align: "end",
-          selectedId: value,
-          items,
-          onSelect: (id) => {
-            setOpen(false);
-            if (id !== value) onChange(id);
-          },
-          anchor: h(
-            P.Button,
-            {
-              variant: "ghost",
-              size: "sm",
-              className: "hv-menuButton",
-              disabled,
-              title: label,
-              "aria-label": label,
-              "aria-haspopup": "menu",
-              "aria-expanded": open,
-              onClick: () => setOpen((value2) => !value2)
+      const Dropdown = memo(
+        /** @param {{label: string, value: string, items: import('./types/host.js').MenuItem[], onChange: (id: string) => void, disabled?: boolean}} props */
+        function Dropdown2({ label, value, items, onChange, disabled }) {
+          const [open, setOpen] = useState(false);
+          const current = items.find((item) => item.id === value);
+          return h(P.Menu, {
+            open,
+            onClose: () => setOpen(false),
+            portal: true,
+            autoFocus: true,
+            align: "end",
+            selectedId: value,
+            items,
+            onSelect: (id) => {
+              setOpen(false);
+              if (id !== value) onChange(id);
             },
-            h("span", null, current?.short ?? current?.label ?? value),
-            h(P.IconChevronDownOutlineRegular, { size: 12, "aria-hidden": true })
-          )
-        });
-      }
+            anchor: h(
+              P.Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                className: "hv-menuButton",
+                disabled,
+                title: label,
+                "aria-label": label,
+                "aria-haspopup": "menu",
+                "aria-expanded": open,
+                onClick: () => setOpen((value2) => !value2)
+              },
+              h("span", null, current?.short ?? current?.label ?? value),
+              h(P.IconChevronDownOutlineRegular, { size: 12, "aria-hidden": true })
+            )
+          });
+        }
+      );
       function hasText(value) {
         return typeof value === "string" && value.trim() !== "";
       }
@@ -1751,7 +1809,9 @@ ${description}`)) onConfirm();
       }
       function Time({ value }) {
         if (typeof value !== "string" || value === "") return null;
-        return h("time", { dateTime: value, title: formatTime(value) }, formatShortTime(value));
+        const date = parseTime(value);
+        if (date === null) return h("time", { dateTime: value, title: value }, value);
+        return h("time", { dateTime: value, title: dateFormat("full").format(date) }, formatShortDate(date));
       }
       function Chips({ values, tone }) {
         return h(
@@ -1887,21 +1947,24 @@ ${description}`)) onConfirm();
           h("div", { className: "hv-detailScroll", ref: scrollRef }, children)
         );
       }
-      function DetailBody(props) {
-        const { kind, bank, id, reload, cache, active, onBusy, render, t } = props;
-        const path = ROUTES[kind];
-        const request = useApi(path, { bank, id }, { reload, cache, active });
-        useBusyStatus(path, active, request.loading, onBusy);
-        const onMissing = props.kind === "memory" ? props.onMissing : void 0;
-        const missing = kind === "memory" && request.status === 404;
-        useEffect(() => {
-          if (missing) onMissing?.();
-        }, [missing, onMissing]);
-        if (missing) return h("p", { className: "hv-notice", role: "status" }, t("state.memoryUnavailable"));
-        if (request.error !== null) return h(Failure, { message: request.error, t });
-        if (request.current === false || request.data === null) return null;
-        return render(request.data);
-      }
+      const DetailBody = memo(
+        /** @param {import('./types/ui.js').DetailProps} props */
+        function DetailBody2(props) {
+          const { kind, bank, id, reload, cache, active, onBusy, render, t } = props;
+          const path = ROUTES[kind];
+          const request = useApi(path, { bank, id }, { reload, cache, active });
+          useBusyStatus(path, active, request.loading, onBusy);
+          const onMissing = props.kind === "memory" ? props.onMissing : void 0;
+          const missing = kind === "memory" && request.status === 404;
+          useEffect(() => {
+            if (missing) onMissing?.();
+          }, [missing, onMissing]);
+          if (missing) return h("p", { className: "hv-notice", role: "status" }, t("state.memoryUnavailable"));
+          if (request.error !== null) return h(Failure, { message: request.error, t });
+          if (request.current === false || request.data === null) return null;
+          return render(request.data);
+        }
+      );
       function useScrollReset(dependency) {
         const ref = useRef(
           /** @type {HTMLDivElement | null} */
@@ -1920,71 +1983,74 @@ ${description}`)) onConfirm();
           apply(request);
         }, [request]);
       }
-      function MemoryDetail({ memory, onOpenDocument, onOpenMemory, t }) {
-        const documentId = memory.documentId;
-        return h(
-          "article",
-          null,
-          h(
-            "div",
-            { className: "hv-detailMeta" },
-            h(TypeTag, { type: memory.factType, t }),
-            memory.state !== null && memory.state !== "valid" ? h(P.Tag, { tone: "danger" }, memory.state) : null,
-            typeof memory.proofCount === "number" && memory.proofCount > 1 ? h(P.Tag, { tone: "neutral" }, `\xD7${memory.proofCount}`) : null,
-            h(Time, { value: memory.mentionedAt ?? memory.date })
-          ),
-          h("p", { className: "hv-prose" }, memory.text),
-          h(Card, { title: t("detail.context") }, hasText(memory.context) ? h("p", { className: "hv-prose" }, memory.context) : null),
-          h(Card, { title: t("detail.invalidation") }, hasText(memory.invalidationReason) ? h("p", { className: "hv-prose" }, memory.invalidationReason) : null),
-          h(Card, { title: t("detail.entities") }, memory.entities.length === 0 ? null : h(Chips, { values: memory.entities, tone: "neutral" })),
-          h(Card, { title: t("detail.tags") }, memory.tags.length === 0 ? null : h(Chips, { values: memory.tags })),
-          h(
-            Card,
-            { title: t("detail.document"), rows: true },
-            documentId === null ? null : h(
+      const MemoryDetail = memo(
+        /** @param {{memory: Memory, onOpenDocument: (id: string) => void, onOpenMemory: (id: string) => void, t: Translate}} props */
+        function MemoryDetail2({ memory, onOpenDocument, onOpenMemory, t }) {
+          const documentId = memory.documentId;
+          return h(
+            "article",
+            null,
+            h(
               "div",
-              { className: "hv-kvRow" },
-              h("span", { className: "hv-kvValue hv-kvValue-mono", style: { textAlign: "left" } }, documentId),
-              h(
-                P.Button,
-                { variant: "outline", size: "sm", onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: "document", size: 14 }) },
-                t("action.openDocument")
-              )
-            )
-          ),
-          h(
-            Card,
-            { title: t("detail.sourceMemories") },
-            memory.sourceMemories.length === 0 ? memory.sourceMemoryIds.length === 0 ? null : h(
-              "div",
-              { className: "hv-sourceIds" },
-              memory.sourceMemoryIds.map((id) => h(P.Pill, { key: id, title: id, onClick: () => onOpenMemory(id) }, h("code", null, id.slice(0, 8))))
-            ) : memory.sourceMemories.map(
-              (source) => h(
+              { className: "hv-detailMeta" },
+              h(TypeTag, { type: memory.factType, t }),
+              memory.state !== null && memory.state !== "valid" ? h(P.Tag, { tone: "danger" }, memory.state) : null,
+              typeof memory.proofCount === "number" && memory.proofCount > 1 ? h(P.Tag, { tone: "neutral" }, `\xD7${memory.proofCount}`) : null,
+              h(Time, { value: memory.mentionedAt ?? memory.date })
+            ),
+            h("p", { className: "hv-prose" }, memory.text),
+            h(Card, { title: t("detail.context") }, hasText(memory.context) ? h("p", { className: "hv-prose" }, memory.context) : null),
+            h(Card, { title: t("detail.invalidation") }, hasText(memory.invalidationReason) ? h("p", { className: "hv-prose" }, memory.invalidationReason) : null),
+            h(Card, { title: t("detail.entities") }, memory.entities.length === 0 ? null : h(Chips, { values: memory.entities, tone: "neutral" })),
+            h(Card, { title: t("detail.tags") }, memory.tags.length === 0 ? null : h(Chips, { values: memory.tags })),
+            h(
+              Card,
+              { title: t("detail.document"), rows: true },
+              documentId === null ? null : h(
                 "div",
-                { key: source.id, className: "hv-source" },
-                h("div", { className: "hv-detailMeta" }, h(TypeTag, { type: source.factType, t }), h(Time, { value: source.mentionedAt ?? source.date })),
-                h("p", { className: "hv-prose" }, source.text)
+                { className: "hv-kvRow" },
+                h("span", { className: "hv-kvValue hv-kvValue-mono", style: { textAlign: "left" } }, documentId),
+                h(
+                  P.Button,
+                  { variant: "outline", size: "sm", onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: "document", size: 14 }) },
+                  t("action.openDocument")
+                )
               )
-            )
-          ),
-          h(JsonCard, { title: t("detail.metadata"), value: memory.metadata }),
-          h(KeyValues, {
-            title: t("detail.details"),
-            pairs: [
-              [t("detail.state"), memory.state],
-              [t("detail.mentioned"), memory.mentionedAt === null ? null : formatTime(memory.mentionedAt)],
-              [
-                t("detail.occurred"),
-                memory.occurredStart === null && memory.occurredEnd === null ? null : `${formatTime(memory.occurredStart)} \u2192 ${formatTime(memory.occurredEnd)}`
-              ],
-              [t("detail.consolidated"), memory.consolidatedAt === null ? null : formatTime(memory.consolidatedAt)],
-              [t("detail.chunk"), memory.chunkId, true],
-              [t("detail.id"), memory.id, true]
-            ]
-          })
-        );
-      }
+            ),
+            h(
+              Card,
+              { title: t("detail.sourceMemories") },
+              memory.sourceMemories.length === 0 ? memory.sourceMemoryIds.length === 0 ? null : h(
+                "div",
+                { className: "hv-sourceIds" },
+                memory.sourceMemoryIds.map((id) => h(P.Pill, { key: id, title: id, onClick: () => onOpenMemory(id) }, h("code", null, id.slice(0, 8))))
+              ) : memory.sourceMemories.map(
+                (source) => h(
+                  "div",
+                  { key: source.id, className: "hv-source" },
+                  h("div", { className: "hv-detailMeta" }, h(TypeTag, { type: source.factType, t }), h(Time, { value: source.mentionedAt ?? source.date })),
+                  h("p", { className: "hv-prose" }, source.text)
+                )
+              )
+            ),
+            h(JsonCard, { title: t("detail.metadata"), value: memory.metadata }),
+            h(KeyValues, {
+              title: t("detail.details"),
+              pairs: [
+                [t("detail.state"), memory.state],
+                [t("detail.mentioned"), memory.mentionedAt === null ? null : formatTime(memory.mentionedAt)],
+                [
+                  t("detail.occurred"),
+                  memory.occurredStart === null && memory.occurredEnd === null ? null : `${formatTime(memory.occurredStart)} \u2192 ${formatTime(memory.occurredEnd)}`
+                ],
+                [t("detail.consolidated"), memory.consolidatedAt === null ? null : formatTime(memory.consolidatedAt)],
+                [t("detail.chunk"), memory.chunkId, true],
+                [t("detail.id"), memory.id, true]
+              ]
+            })
+          );
+        }
+      );
       const MemoryRow = memo(
         /** @param {{item: Memory, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */
         function MemoryRow2({ item, selected, onOpen, t }) {
@@ -2057,6 +2123,19 @@ ${description}`)) onConfirm();
         );
         const retryList = useCallback(() => setRetry((value) => value + 1), []);
         const close = useCallback(() => setSelectedId(null), []);
+        const stateItems = useMemo(
+          () => [
+            { id: "valid", label: t("state.valid") },
+            { id: "invalidated", label: t("state.invalidated") },
+            { id: "all", label: t("state.all") }
+          ],
+          [t]
+        );
+        const onStateChange = useCallback((id) => setStateFilter(id === "all" ? "" : id), []);
+        const renderMemory = useCallback(
+          (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
+          [openDocument, t]
+        );
         const items = Array.isArray(list.data?.items) ? list.data.items : [];
         const total = typeof list.data?.total === "number" ? list.data.total : 0;
         return h(
@@ -2078,7 +2157,7 @@ ${description}`)) onConfirm();
                 onBusy,
                 t,
                 onMissing: retryList,
-                render: (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t })
+                render: renderMemory
               })
             )
           },
@@ -2106,12 +2185,8 @@ ${description}`)) onConfirm();
             h(Dropdown, {
               label: t("filter.state"),
               value: stateFilter === "" ? "all" : stateFilter,
-              items: [
-                { id: "valid", label: t("state.valid") },
-                { id: "invalidated", label: t("state.invalidated") },
-                { id: "all", label: t("state.all") }
-              ],
-              onChange: (id) => setStateFilter(id === "all" ? "" : id)
+              items: stateItems,
+              onChange: onStateChange
             }),
             docFilter === null ? null : h(
               P.Pill,
@@ -2134,67 +2209,70 @@ ${description}`)) onConfirm();
           )
         );
       }
-      function DocumentDetail({ document: document2, onViewMemories, t }) {
-        const [expanded, setExpanded] = useState(false);
-        const text = typeof document2.originalText === "string" ? document2.originalText : null;
-        const long = text !== null && text.length > SOURCE_PREVIEW_CHARS;
-        const shown = text === null ? null : long && expanded === false ? `${text.slice(0, SOURCE_PREVIEW_CHARS)}\u2026` : text;
-        const byType = document2.nodesByFactType !== null && typeof document2.nodesByFactType === "object" ? Object.entries(document2.nodesByFactType) : [];
-        return h(
-          "article",
-          null,
-          h("h2", { className: "hv-detailName hv-detailName-mono" }, document2.id),
-          h(
-            "div",
-            { className: "hv-detailMeta" },
-            h(Meta, { parts: [`${formatCount(document2.memoryCount)} ${t("doc.memories")}`, document2.updatedAt === null ? null : h(Time, { value: document2.updatedAt })] })
-          ),
-          document2.tags.length === 0 ? null : h(Chips, { values: document2.tags }),
-          h(
-            "div",
-            { className: "hv-actions" },
+      const DocumentDetail = memo(
+        /** @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props */
+        function DocumentDetail2({ document: document2, onViewMemories, t }) {
+          const [expanded, setExpanded] = useState(false);
+          const text = typeof document2.originalText === "string" ? document2.originalText : null;
+          const long = text !== null && text.length > SOURCE_PREVIEW_CHARS;
+          const shown = text === null ? null : long && expanded === false ? `${text.slice(0, SOURCE_PREVIEW_CHARS)}\u2026` : text;
+          const byType = document2.nodesByFactType !== null && typeof document2.nodesByFactType === "object" ? Object.entries(document2.nodesByFactType) : [];
+          return h(
+            "article",
+            null,
+            h("h2", { className: "hv-detailName hv-detailName-mono" }, document2.id),
             h(
-              P.Button,
-              { variant: "outline", size: "sm", onClick: () => onViewMemories(document2.id), icon: h(Glyph, { name: "memory", size: 14 }) },
-              t("action.memoriesOfDocument")
-            )
-          ),
-          h(
-            Card,
-            { title: t("doc.nodesByType") },
-            byType.length === 0 ? null : h(
               "div",
-              { className: "hv-chips" },
-              byType.map(([kind, count]) => h(P.Tag, { key: kind, tone: TYPE_TONE[kind] ?? "neutral" }, `${typeLabel(t, kind) ?? kind} \xB7 ${formatCount(count)}`))
-            )
-          ),
-          h(
-            "section",
-            { className: "hv-card" },
-            h("h3", { className: "hv-cardTitle" }, t("doc.sourceText")),
-            text === null ? h("div", { className: "hv-cardBody" }, h("p", { className: "hv-note" }, t("doc.sourceTextMissing"))) : h(
+              { className: "hv-detailMeta" },
+              h(Meta, { parts: [`${formatCount(document2.memoryCount)} ${t("doc.memories")}`, document2.updatedAt === null ? null : h(Time, { value: document2.updatedAt })] })
+            ),
+            document2.tags.length === 0 ? null : h(Chips, { values: document2.tags }),
+            h(
               "div",
-              null,
-              h("pre", { className: `hv-code${expanded ? " hv-code-open" : ""}` }, shown),
-              long ? h(
-                "button",
-                { type: "button", className: "hv-toggle", "aria-expanded": expanded, onClick: () => setExpanded((value) => !value) },
-                expanded ? t("doc.showLess") : t("doc.showMore")
-              ) : null
-            )
-          ),
-          h(JsonCard, { title: t("detail.metadata"), value: document2.metadata }),
-          h(JsonCard, { title: t("doc.retainParams"), value: document2.retainParams }),
-          h(KeyValues, {
-            title: t("detail.details"),
-            pairs: [
-              [t("doc.length"), formatCount(document2.textLength)],
-              [t("doc.updated"), formatTime(document2.updatedAt)],
-              [t("doc.created"), formatTime(document2.createdAt)]
-            ]
-          })
-        );
-      }
+              { className: "hv-actions" },
+              h(
+                P.Button,
+                { variant: "outline", size: "sm", onClick: () => onViewMemories(document2.id), icon: h(Glyph, { name: "memory", size: 14 }) },
+                t("action.memoriesOfDocument")
+              )
+            ),
+            h(
+              Card,
+              { title: t("doc.nodesByType") },
+              byType.length === 0 ? null : h(
+                "div",
+                { className: "hv-chips" },
+                byType.map(([kind, count]) => h(P.Tag, { key: kind, tone: TYPE_TONE[kind] ?? "neutral" }, `${typeLabel(t, kind) ?? kind} \xB7 ${formatCount(count)}`))
+              )
+            ),
+            h(
+              "section",
+              { className: "hv-card" },
+              h("h3", { className: "hv-cardTitle" }, t("doc.sourceText")),
+              text === null ? h("div", { className: "hv-cardBody" }, h("p", { className: "hv-note" }, t("doc.sourceTextMissing"))) : h(
+                "div",
+                null,
+                h("pre", { className: `hv-code${expanded ? " hv-code-open" : ""}` }, shown),
+                long ? h(
+                  "button",
+                  { type: "button", className: "hv-toggle", "aria-expanded": expanded, onClick: () => setExpanded((value) => !value) },
+                  expanded ? t("doc.showLess") : t("doc.showMore")
+                ) : null
+              )
+            ),
+            h(JsonCard, { title: t("detail.metadata"), value: document2.metadata }),
+            h(JsonCard, { title: t("doc.retainParams"), value: document2.retainParams }),
+            h(KeyValues, {
+              title: t("detail.details"),
+              pairs: [
+                [t("doc.length"), formatCount(document2.textLength)],
+                [t("doc.updated"), formatTime(document2.updatedAt)],
+                [t("doc.created"), formatTime(document2.createdAt)]
+              ]
+            })
+          );
+        }
+      );
       const DocumentRow = memo(
         /** @param {{item: MemoryDocument, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */
         function DocumentRow2({ item, selected, onOpen, t }) {
@@ -2245,6 +2323,10 @@ ${description}`)) onConfirm();
         );
         const retryList = useCallback(() => setRetry((value) => value + 1), []);
         const close = useCallback(() => setSelectedId(null), []);
+        const renderDocument = useCallback(
+          (document2) => h(DocumentDetail, { document: document2, onViewMemories, t }),
+          [onViewMemories, t]
+        );
         const items = Array.isArray(list.data?.items) ? list.data.items : [];
         const total = typeof list.data?.total === "number" ? list.data.total : 0;
         return h(
@@ -2265,7 +2347,7 @@ ${description}`)) onConfirm();
                 active,
                 onBusy,
                 t,
-                render: (document2) => h(DocumentDetail, { document: document2, onViewMemories, t })
+                render: renderDocument
               })
             )
           },
@@ -2341,23 +2423,26 @@ ${description}`)) onConfirm();
           [t]
         );
       }
-      function PageDetail({ page, t }) {
-        const body = typeof page.body === "string" && page.body.trim() !== "" ? page.body : null;
-        const labels = useMarkdownLabels(t);
-        return h(
-          "article",
-          null,
-          h("h2", { className: "hv-detailName" }, page.name),
-          h("div", { className: "hv-detailMeta" }, h(Time, { value: page.timestamp })),
-          hasText(page.description) ? h("p", { className: "hv-lead" }, page.description) : null,
-          page.tags.length === 0 ? null : h(Chips, { values: page.tags }),
-          h(
-            "div",
-            { className: "hv-card" },
-            body === null ? h("p", { className: "hv-note" }, t("state.empty.page")) : h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: body, labels }))
-          )
-        );
-      }
+      const PageDetail = memo(
+        /** @param {{page: Page, t: Translate}} props */
+        function PageDetail2({ page, t }) {
+          const body = typeof page.body === "string" && page.body.trim() !== "" ? page.body : null;
+          const labels = useMarkdownLabels(t);
+          return h(
+            "article",
+            null,
+            h("h2", { className: "hv-detailName" }, page.name),
+            h("div", { className: "hv-detailMeta" }, h(Time, { value: page.timestamp })),
+            hasText(page.description) ? h("p", { className: "hv-lead" }, page.description) : null,
+            page.tags.length === 0 ? null : h(Chips, { values: page.tags }),
+            h(
+              "div",
+              { className: "hv-card" },
+              body === null ? h("p", { className: "hv-note" }, t("state.empty.page")) : h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: body, labels }))
+            )
+          );
+        }
+      );
       function PagesTab({ header, bank, t, reload, cache, active, onBusy }) {
         const [selectedId, setSelectedId] = useState(
           /** @type {string | null} */
@@ -2375,6 +2460,7 @@ ${description}`)) onConfirm();
         );
         const retryTree = useCallback(() => setRetry((value) => value + 1), []);
         const close = useCallback(() => setSelectedId(null), []);
+        const renderPage = useCallback((page) => h(PageDetail, { page, t }), [t]);
         return h(
           SplitPage,
           {
@@ -2392,7 +2478,7 @@ ${description}`)) onConfirm();
                 active,
                 onBusy,
                 t,
-                render: (page) => h(PageDetail, { page, t })
+                render: renderPage
               })
             )
           },
@@ -2440,49 +2526,52 @@ ${description}`)) onConfirm();
         }
       );
       const VIEWS = ["rendered", "source"];
-      function InstructionDetail({ file, t }) {
-        const [view, setView] = useState("rendered");
-        const labels = useMarkdownLabels(t);
-        const content = typeof file.content === "string" && file.content.trim() !== "" ? file.content : null;
-        let body;
-        if (file.tooLarge) body = h("p", { className: "hv-note" }, t("instructions.tooLargeNote"));
-        else if (content === null) body = h("p", { className: "hv-note" }, t("state.empty.instruction"));
-        else if (view === "source") body = h("pre", { className: "hv-code hv-code-open" }, content);
-        else body = h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: content, labels }));
-        return h(
-          "article",
-          null,
-          h("h2", { className: "hv-detailName hv-detailName-mono" }, file.displayPath),
-          h("div", { className: "hv-detailMeta" }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
-          file.duplicateOf === null ? null : h("p", { className: "hv-lead" }, t("instructions.duplicateOf", { path: file.duplicateOf })),
-          content === null || file.tooLarge ? null : h(
-            "div",
-            { className: "hv-filterTabs", role: "group", "aria-label": t("instructions.view") },
-            VIEWS.map(
-              (value) => h(
-                "button",
-                {
-                  key: value,
-                  type: "button",
-                  className: `hv-filterTab${view === value ? " hv-filterTabActive" : ""}`,
-                  "aria-pressed": view === value,
-                  onClick: () => setView(value)
-                },
-                t(`instructions.${value}`)
+      const InstructionDetail = memo(
+        /** @param {{file: InstructionFile, t: Translate}} props */
+        function InstructionDetail2({ file, t }) {
+          const [view, setView] = useState("rendered");
+          const labels = useMarkdownLabels(t);
+          const content = typeof file.content === "string" && file.content.trim() !== "" ? file.content : null;
+          let body;
+          if (file.tooLarge) body = h("p", { className: "hv-note" }, t("instructions.tooLargeNote"));
+          else if (content === null) body = h("p", { className: "hv-note" }, t("state.empty.instruction"));
+          else if (view === "source") body = h("pre", { className: "hv-code hv-code-open" }, content);
+          else body = h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: content, labels }));
+          return h(
+            "article",
+            null,
+            h("h2", { className: "hv-detailName hv-detailName-mono" }, file.displayPath),
+            h("div", { className: "hv-detailMeta" }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
+            file.duplicateOf === null ? null : h("p", { className: "hv-lead" }, t("instructions.duplicateOf", { path: file.duplicateOf })),
+            content === null || file.tooLarge ? null : h(
+              "div",
+              { className: "hv-filterTabs", role: "group", "aria-label": t("instructions.view") },
+              VIEWS.map(
+                (value) => h(
+                  "button",
+                  {
+                    key: value,
+                    type: "button",
+                    className: `hv-filterTab${view === value ? " hv-filterTabActive" : ""}`,
+                    "aria-pressed": view === value,
+                    onClick: () => setView(value)
+                  },
+                  t(`instructions.${value}`)
+                )
               )
-            )
-          ),
-          h("div", { className: "hv-card" }, body),
-          h(KeyValues, {
-            title: t("detail.details"),
-            pairs: [
-              [t("detail.path"), file.absolutePath, true],
-              [t("detail.size"), formatBytes(file.size)],
-              [t("detail.modified"), formatTime(file.modifiedAt)]
-            ]
-          })
-        );
-      }
+            ),
+            h("div", { className: "hv-card" }, body),
+            h(KeyValues, {
+              title: t("detail.details"),
+              pairs: [
+                [t("detail.path"), file.absolutePath, true],
+                [t("detail.size"), formatBytes(file.size)],
+                [t("detail.modified"), formatTime(file.modifiedAt)]
+              ]
+            })
+          );
+        }
+      );
       function baseName(path) {
         const parts = path.split(/[\\/]/).filter((part) => part !== "");
         return parts.at(-1) ?? path;
@@ -2496,10 +2585,19 @@ ${description}`)) onConfirm();
         useBusyStatus(ROUTES.instructions, active, request.loading, onBusy);
         const close = useCallback(() => setSelectedPath(null), []);
         const data = request.data;
-        const files = Array.isArray(data?.files) ? data.files : [];
-        const selected = files.find((file) => file.absolutePath === selectedPath) ?? null;
-        const userFiles = files.filter((file) => file.scope === "user");
-        const projectFiles = files.filter((file) => file.scope === "project");
+        const rawFiles = data?.files;
+        const { files, userFiles, projectFiles } = useMemo(() => {
+          const list = Array.isArray(rawFiles) ? rawFiles : [];
+          return {
+            files: list,
+            userFiles: list.filter((file) => file.scope === "user"),
+            projectFiles: list.filter((file) => file.scope === "project")
+          };
+        }, [rawFiles]);
+        const selected = useMemo(
+          () => selectedPath === null ? null : files.find((file) => file.absolutePath === selectedPath) ?? null,
+          [files, selectedPath]
+        );
         const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t });
         return h(
           SplitPage,
@@ -2536,90 +2634,136 @@ ${description}`)) onConfirm();
           return () => onBusy(path, false);
         }, [path, active, busy, onBusy]);
       }
-      function useRefreshStatus(reload, busy) {
+      function useRefreshStatus(reload, bankBusy) {
         const [startedAt, setStartedAt] = useState(
           /** @type {number | null} */
           null
         );
+        const [childBusy, setChildBusy] = useState(false);
+        const busyPaths = useRef(
+          /** @type {Set<string>} */
+          /* @__PURE__ */ new Set()
+        );
+        const startedAtRef = useRef(startedAt);
+        startedAtRef.current = startedAt;
         const first = useRef(reload);
         useEffect(() => {
-          if (reload !== first.current) setStartedAt(Date.now());
+          if (reload !== first.current) {
+            const now = Date.now();
+            startedAtRef.current = now;
+            setStartedAt(now);
+            setChildBusy(busyPaths.current.size > 0);
+          }
         }, [reload]);
+        const onBusy = useCallback((path, busy2) => {
+          const paths = busyPaths.current;
+          const changed = busy2 ? !paths.has(path) : paths.has(path);
+          if (!changed) return;
+          if (busy2) paths.add(path);
+          else paths.delete(path);
+          if (startedAtRef.current !== null) setChildBusy(paths.size > 0);
+        }, []);
+        const busy = bankBusy || childBusy;
         useEffect(() => {
           if (startedAt === null || busy) return void 0;
-          const timer = setTimeout(() => setStartedAt(null), Math.max(0, REFRESH_INDICATOR_MIN_MS - (Date.now() - startedAt)));
+          const timer = setTimeout(() => {
+            startedAtRef.current = null;
+            setStartedAt(null);
+          }, Math.max(0, REFRESH_INDICATOR_MIN_MS - (Date.now() - startedAt)));
           return () => clearTimeout(timer);
         }, [startedAt, busy]);
-        return startedAt !== null;
+        return { refreshing: startedAt !== null, onBusy };
       }
-      function PageHeader({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
-        const tabListId = React.useId();
-        const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
-        const bankItems = banks !== null && banks.length > 0 ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id })) : bank === null ? [] : [{ id: bank, label: bank }];
-        const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt;
-        const bankTab = BANK_TABS.has(tab);
-        function bankIntro() {
-          return [
-            h("span", { key: "nodes", className: "hv-stat" }, h("b", null, formatCount(stats?.total_nodes)), ` ${t("stat.memories")}`),
-            h("span", { key: "documents", className: "hv-stat" }, h("b", null, formatCount(stats?.total_documents)), ` ${t("stat.documents")}`),
-            h("span", { key: "observations", className: "hv-stat" }, h("b", null, formatCount(stats?.total_observations)), ` ${t("stat.observations")}`),
-            h("span", { key: "write", className: "hv-stat", title: formatTime(lastWrite) }, `${t("stat.lastWrite")} `, h("b", null, formatShortTime(lastWrite))),
-            typeof stats?.pending_operations === "number" && stats.pending_operations > 0 ? h("span", { key: "pending", className: "hv-stat hv-stat-warn" }, `${t("stat.pending")} `, h("b", null, formatCount(stats.pending_operations))) : null
-          ];
-        }
-        function instructionsIntro() {
-          const files = instructions?.files ?? null;
-          const loaded2 = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false);
-          const project = instructions?.projectRoot ?? null;
-          return [
-            h("span", { key: "files", className: "hv-stat" }, h("b", null, formatCount(files?.length)), ` ${t(files?.length === 1 ? "stat.file" : "stat.files")}`),
-            h("span", { key: "loaded", className: "hv-stat" }, `${t("stat.loaded")} `, h("b", null, loaded2 === null ? "\u2014" : formatBytes(loaded2.reduce((sum, file) => sum + file.size, 0)))),
-            instructions === null ? null : project === null ? h("span", { key: "project", className: "hv-stat" }, t("instructions.userOnly")) : h("span", { key: "project", className: "hv-stat", title: project }, `${t("stat.project")} `, h("b", null, baseName(project)))
-          ];
-        }
-        const directories = instructions?.directories ?? [];
-        const directoryItems = directories.map((entry) => ({
-          id: entry.cwd,
-          label: entry.displayPath,
-          short: baseName(entry.displayPath)
-        }));
-        const intro = bankTab ? bankIntro() : instructionsIntro();
-        return h(
-          "div",
-          null,
-          h(
+      const PageHeader = memo(
+        /** @param {import('./types/ui.js').HeaderProps} props */
+        function PageHeader2({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+          const tabListId = React.useId();
+          const tabItems = useMemo(() => {
+            const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
+            return (
+              /** @type {[import('./types/host.js').TabItem, ...import('./types/host.js').TabItem[]]} */
+              [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)]
+            );
+          }, [tabListId, panelPrefix, t]);
+          const bankItems = useMemo(
+            () => banks !== null && banks.length > 0 ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id })) : bank === null ? [] : [{ id: bank, label: bank }],
+            [banks, bank]
+          );
+          const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt;
+          const bankTab = BANK_TABS.has(tab);
+          function bankIntro() {
+            return [
+              h("span", { key: "nodes", className: "hv-stat" }, h("b", null, formatCount(stats?.total_nodes)), ` ${t("stat.memories")}`),
+              h("span", { key: "documents", className: "hv-stat" }, h("b", null, formatCount(stats?.total_documents)), ` ${t("stat.documents")}`),
+              h("span", { key: "observations", className: "hv-stat" }, h("b", null, formatCount(stats?.total_observations)), ` ${t("stat.observations")}`),
+              h("span", { key: "write", className: "hv-stat", title: formatTime(lastWrite) }, `${t("stat.lastWrite")} `, h("b", null, formatShortTime(lastWrite))),
+              typeof stats?.pending_operations === "number" && stats.pending_operations > 0 ? h("span", { key: "pending", className: "hv-stat hv-stat-warn" }, `${t("stat.pending")} `, h("b", null, formatCount(stats.pending_operations))) : null
+            ];
+          }
+          function instructionsIntro() {
+            const files = instructions?.files ?? null;
+            const loaded2 = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false);
+            const project = instructions?.projectRoot ?? null;
+            return [
+              h("span", { key: "files", className: "hv-stat" }, h("b", null, formatCount(files?.length)), ` ${t(files?.length === 1 ? "stat.file" : "stat.files")}`),
+              h("span", { key: "loaded", className: "hv-stat" }, `${t("stat.loaded")} `, h("b", null, loaded2 === null ? "\u2014" : formatBytes(loaded2.reduce((sum, file) => sum + file.size, 0)))),
+              instructions === null ? null : project === null ? h("span", { key: "project", className: "hv-stat" }, t("instructions.userOnly")) : h("span", { key: "project", className: "hv-stat", title: project }, `${t("stat.project")} `, h("b", null, baseName(project)))
+            ];
+          }
+          const rawDirectories = instructions?.directories;
+          const directoryItems = useMemo(() => {
+            const directories = rawDirectories ?? [];
+            return directories.length > 0 ? directories.map((entry) => ({
+              id: entry.cwd,
+              label: entry.displayPath,
+              short: baseName(entry.displayPath)
+            })) : [{ id: "", label: t("instructions.noSession") }];
+          }, [rawDirectories, t]);
+          const intro = bankTab ? bankIntro() : instructionsIntro();
+          return h(
             "div",
-            { className: "hv-pageHeading", "data-window-drag": true },
+            null,
             h(
               "div",
-              { className: "hv-heading" },
-              h("h1", { className: "hv-pageTitle" }, t("title")),
-              h("p", { className: "hv-stats" }, intro)
+              { className: "hv-pageHeading", "data-window-drag": true },
+              h(
+                "div",
+                { className: "hv-heading" },
+                h("h1", { className: "hv-pageTitle" }, t("title")),
+                h("p", { className: "hv-stats" }, intro)
+              ),
+              h(
+                "div",
+                { className: "hv-toolbar" },
+                bankTab ? h(Dropdown, { label: t("label.bank"), value: bank ?? "", items: bankItems, onChange: onBank, disabled: banks === null || banks.length === 0 }) : h(Dropdown, {
+                  label: t("label.directory"),
+                  value: instructions?.cwd ?? "",
+                  items: directoryItems,
+                  onChange: onDirectory,
+                  disabled: (rawDirectories?.length ?? 0) === 0
+                }),
+                h(IconButton, { icon: "refresh", label: t("action.refresh"), onClick: onRefresh, disabled: bankTab && !loaded, busy: refreshing }),
+                onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: "settings", label: t("action.settings"), onClick: onSettings }) : null
+              )
             ),
-            h(
-              "div",
-              { className: "hv-toolbar" },
-              bankTab ? h(Dropdown, { label: t("label.bank"), value: bank ?? "", items: bankItems, onChange: onBank, disabled: banks === null || banks.length === 0 }) : h(Dropdown, {
-                label: t("label.directory"),
-                value: instructions?.cwd ?? "",
-                items: directoryItems.length > 0 ? directoryItems : [{ id: "", label: t("instructions.noSession") }],
-                onChange: onDirectory,
-                disabled: directoryItems.length === 0
-              }),
-              h(IconButton, { icon: "refresh", label: t("action.refresh"), onClick: onRefresh, disabled: bankTab && !loaded, busy: refreshing }),
-              onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: "settings", label: t("action.settings"), onClick: onSettings }) : null
-            )
-          ),
-          (bankTab ? errors : []).map((message) => h("div", { key: message, className: "hv-notice hv-notice-error", role: "alert" }, t("state.error", { message }))),
-          h(P.SegmentedTabs, {
-            className: "hv-sections",
-            label: t("label.sections"),
-            value: tab,
-            onChange: onTab,
-            items: [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)]
-          })
-        );
-      }
+            (bankTab ? errors : []).map((message) => h("div", { key: message, className: "hv-notice hv-notice-error", role: "alert" }, t("state.error", { message }))),
+            h(P.SegmentedTabs, {
+              className: "hv-sections",
+              label: t("label.sections"),
+              value: tab,
+              onChange: onTab,
+              items: tabItems
+            })
+          );
+        }
+      );
+      const KeepAliveTab = memo(
+        /** @param {{active: boolean, children?: ReactNode}} props */
+        function KeepAliveTab2({ children }) {
+          return children ?? null;
+        },
+        (previous, next) => previous.active === false && next.active === false
+      );
       function Viewer({ t, settings }) {
         const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get);
         const panelPrefix = React.useId();
@@ -2644,13 +2788,6 @@ ${description}`)) onConfirm();
         );
         if (cacheRef.current === null) cacheRef.current = createDetailCache();
         const cache = cacheRef.current;
-        const [requestBusy, setRequestBusy] = useState(
-          /** @type {Record<string, boolean>} */
-          {}
-        );
-        const onBusy = useCallback((path, busy) => {
-          setRequestBusy((current) => Boolean(current[path]) === busy ? current : { ...current, [path]: busy });
-        }, []);
         const [directory, setDirectory] = useState(
           /** @type {string | null} */
           null
@@ -2662,7 +2799,7 @@ ${description}`)) onConfirm();
         const banksRequest = useApi(ROUTES.banks, { limit: 100 }, { reload, active: bankTab });
         const overview = useApi(ROUTES.overview, bank === null ? null : { bank }, { reload, active: bankTab });
         const bankBusy = bankTab && (banksRequest.loading || overview.loading);
-        const refreshing = useRefreshStatus(reload, bankBusy || Object.values(requestBusy).some(Boolean));
+        const { refreshing, onBusy } = useRefreshStatus(reload, bankBusy);
         const banks = Array.isArray(banksRequest.data?.banks) ? banksRequest.data.banks : null;
         const showTab = useCallback((id) => {
           setTab(id);
@@ -2715,26 +2852,38 @@ ${description}`)) onConfirm();
           [showTab, bank]
         );
         const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null;
-        const bankKnown = bank !== null && (banks === null || banks.some((entry) => entry.bank_id === bank));
-        const errors = [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null);
-        const header = h(PageHeader, {
-          panelPrefix,
-          bank,
-          banks,
-          stats: overviewData?.stats ?? null,
-          bankInfo: { lastWriteAt: banks?.find((entry) => entry.bank_id === bank)?.last_write_at },
-          loaded: banksRequest.data !== null || banksRequest.error !== null,
-          refreshing,
-          errors,
-          tab,
-          onTab: showTab,
-          onBank: chooseBank,
-          onRefresh: refresh,
-          onSettings: openSettings,
-          instructions: instructions.data,
-          onDirectory: setDirectory,
-          t
-        });
+        const currentBankEntry = useMemo(
+          () => bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null,
+          [banks, bank]
+        );
+        const bankKnown = bank !== null && (banks === null || currentBankEntry !== null);
+        const bankInfo = useMemo(() => ({ lastWriteAt: currentBankEntry?.last_write_at }), [currentBankEntry?.last_write_at]);
+        const loaded = banksRequest.data !== null || banksRequest.error !== null;
+        const errors = useMemo(
+          () => [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null),
+          [bank, banksRequest.error, overview.error]
+        );
+        const header = useMemo(
+          () => h(PageHeader, {
+            panelPrefix,
+            bank,
+            banks,
+            stats: overviewData?.stats ?? null,
+            bankInfo,
+            loaded,
+            refreshing,
+            errors,
+            tab,
+            onTab: showTab,
+            onBank: chooseBank,
+            onRefresh: refresh,
+            onSettings: openSettings,
+            instructions: instructions.data,
+            onDirectory: setDirectory,
+            t
+          }),
+          [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, instructions.data, t]
+        );
         const renderTab = (id) => {
           const shared = { header, bank, t, reload, cache, active: tab === id, onBusy };
           if (id === "memories") return h(MemoriesTab, { ...shared, openDocument, docRequest: memoryRequest?.bank === bank ? memoryRequest : null });
@@ -2755,7 +2904,7 @@ ${description}`)) onConfirm();
               "data-active": tab === id,
               className: `hv-pane${tab === id ? "" : " hv-pane-off"}`
             },
-            renderTab(id)
+            h(KeepAliveTab, { active: tab === id }, renderTab(id))
           ) : null
         );
         if (ready(tab) === false) {

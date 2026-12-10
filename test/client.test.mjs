@@ -381,3 +381,47 @@ test('the instructions tab works while Hindsight is unreachable', async () => {
   assert.equal(pane.querySelectorAll('.hv-row').length, 3)
   assert.equal(pane.querySelector('[role="alert"]'), null, 'Hindsight errors stay on the bank tabs')
 })
+
+test('routine browsing and search typing skip hidden tabs, header, and open details', async () => {
+  let segmentedTabsRenders = 0
+  let markdownRenders = 0
+  let menuRenders = 0
+  const instrumented = new Proxy(primitives, {
+    get: (target, key) => {
+      if (key === 'SegmentedTabs') return (props) => { segmentedTabsRenders++; return target.SegmentedTabs(props) }
+      if (key === 'MarkdownText') return (props) => { markdownRenders++; return target.MarkdownText(props) }
+      if (key === 'Menu') return (props) => { menuRenders++; return target.Menu(props) }
+      return target[key]
+    },
+  })
+  const pageNode = { ...PAGE, kind: 'page', children: [] }
+  const viewer = await mount({ resolvePrimitives: () => instrumented, pageRoots: [pageNode] })
+  await viewer.row()
+  await viewer.click('Documents')
+  await viewer.row()
+  await viewer.click('Pages')
+  await viewer.row()
+  await viewer.click('Memories')
+
+  // Routine browsing on Memories must not re-render PageHeader or hidden PagesTab MarkdownText.
+  const tabsBefore = segmentedTabsRenders
+  const mdBefore = markdownRenders
+  await viewer.click('World')
+  await viewer.click('All types')
+  await viewer.click('Next')
+  assert.equal(segmentedTabsRenders, tabsBefore, 'routine list fetches do not re-render PageHeader')
+  assert.equal(markdownRenders, mdBefore, 'hidden PagesTab MarkdownText does not re-render during Memories browsing')
+
+  // Typing in search box must not re-render the state Dropdown or hidden MarkdownText.
+  const menuBefore = menuRenders
+  const searchInput = viewer.active().querySelector('input[type="search"]')
+  for (const text of ['a', 'ab', 'abc']) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(searchInput, text)
+      searchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+  }
+  assert.equal(menuRenders, menuBefore, 'search typing does not re-render Dropdown')
+  assert.equal(segmentedTabsRenders, tabsBefore, 'search typing does not re-render PageHeader')
+  assert.equal(markdownRenders, mdBefore, 'search typing does not re-render hidden MarkdownText')
+})

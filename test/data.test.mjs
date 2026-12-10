@@ -180,3 +180,19 @@ test('detail cache enforces byte and count budgets and promotes recently read en
   cache.clear()
   assert.equal(cache.bytes, 0)
 })
+
+test('detail cache estimates byte budgets without JSON.stringify allocation and handles nested structures', t => {
+  const stringify = t.mock.method(JSON, 'stringify')
+  const cache = createDetailCache(4, 256)
+  cache.set('nested', { a: [1, true, null, { b: 'ok' }] })
+  assert.equal(cache.has('nested'), true)
+  assert.ok(cache.bytes > 0 && cache.bytes <= 256)
+  cache.set('oversized', { text: 'x'.repeat(200) })
+  assert.equal(cache.has('oversized'), false)
+  // Deeply nested or cyclic payloads are rejected safely without overflowing.
+  const cycle = {}
+  cycle.self = cycle
+  cache.set('cycle', cycle)
+  assert.equal(cache.has('cycle'), false)
+  assert.equal(stringify.mock.callCount(), 0)
+})

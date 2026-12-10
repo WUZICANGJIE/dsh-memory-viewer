@@ -382,3 +382,49 @@ test('instruction size checks include decoded UTF-8 bytes and preserve stream bo
   assert.equal(unicode.content, multibyte)
   assert.equal(unicode.size, Buffer.byteLength(multibyte, 'utf8'))
 })
+
+test('instructions route skips Hindsight settings and credential lookups while preserving file order', async t => {
+  const { project, host: baseHost } = await instructionFixture(t)
+  const nested = join(project, 'a', 'b')
+  await mkdir(nested, { recursive: true })
+  await writeFile(join(project, 'AGENTS.md'), '# Root')
+  await writeFile(join(project, 'CLAUDE.md'), '  # Root\n')
+  await writeFile(join(nested, 'AGENTS.local.md'), '# Leaf')
+
+  const credCalls = []
+  const configRead = t.mock.method(fs.promises, 'readFile')
+  syncBuiltinESMExports()
+  t.after(() => { configRead.mock.restore(); syncBuiltinESMExports() })
+
+  const host = mount({}, {
+    sessions: { list: () => [{ header: { cwd: nested } }] },
+    credentials: { resolve: async (ref) => { credCalls.push(ref); return { value: 'tok', source: 'file' } } },
+  })
+  const result = await host.request('instructions')
+  assert.equal(result.status, 200)
+  assert.equal(credCalls.length, 0, 'instructions does not resolve Hindsight credentials')
+  assert.equal(configRead.mock.callCount(), 0, 'instructions does not read Hindsight config file')
+  assert.deepEqual(result.body.files.map(f => [f.displayPath, f.duplicateOf]), [
+    ['AGENTS.md', null],
+    ['CLAUDE.md', 'AGENTS.md'],
+    [join('a', 'b', 'AGENTS.local.md'), null],
+  ])
+  assert.ok(baseHost)
+})
+
+test('gzip accepts duplicate Accept-Encoding entries and serves small responses uncompressed', async () => {
+  const big = 'payload '.repeat(1000)
+  globalThis.fetch = async () => json({ id: 'doc', original_text: big })
+  const host = mount()
+  const dup = await host.request('document?id=doc', { headers: { 'accept-encoding': 'gzip;q=0, gzip;q=1' } })
+  assert.equal(dup.status, 200)
+  assert.equal(dup.headers['content-encoding'], 'gzip')
+  assert.equal(dup.body.originalText, big)
+
+  globalThis.fetch = async () => json({ total_nodes: 3 })
+  const small = await host.request('overview', { headers: { 'accept-encoding': 'gzip' } })
+  assert.equal(small.status, 200)
+  assert.equal(small.headers['content-encoding'], undefined)
+  assert.equal(small.headers.vary, 'accept-encoding')
+  assert.equal(Number(small.headers['content-length']), Buffer.byteLength(JSON.stringify(small.body)))
+})

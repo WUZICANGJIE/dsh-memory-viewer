@@ -15,7 +15,7 @@
  * the volatile Config fields below pick those writes up without a remount.
  */
 import { createReadStream } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
+import { open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -114,15 +114,15 @@ function createSettingsReader(config, getCredentials) {
   }
 
   /**
-   * Server and bank with the layer that supplied each. `withRow: false` shows
-   * what an emptied settings field falls back to.
+   * Server and bank with the layer that supplied each. `row` is the live row
+   * snapshot for a request, or `null` to show what emptied fields fall back to.
    * @param {Record<string, any> | null} file
-   * @param {boolean} withRow
+   * @param {{apiUrl: string, bankId: string} | null} row
    */
-  const locate = (file, withRow) => {
-    /** @returns {{value: string, source: string} | null} */
+  const locate = (file, row) => {
+    /** @param {'apiUrl' | 'bankId'} field @param {string} envName @returns {{value: string, source: string} | null} */
     const pick = (field, envName) => {
-      const fromRow = withRow ? rowValue(config, field) : ''
+      const fromRow = row !== null ? row[field] : ''
       if (fromRow !== '') return { value: fromRow, source: 'settings' }
       const fromEnv = process.env[envName]
       if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env' }
@@ -141,44 +141,61 @@ function createSettingsReader(config, getCredentials) {
     }
   }
 
-  const tokenRef = () => {
-    const ref = rowValue(config, 'apiTokenEnv')
-    return CREDENTIAL_REF.test(ref) ? ref : DEFAULT_TOKEN_REF
-  }
+  const snapshotRow = () => ({
+    apiUrl: rowValue(config, 'apiUrl'),
+    bankId: rowValue(config, 'bankId'),
+    apiTokenEnv: rowValue(config, 'apiTokenEnv'),
+    apiToken: rowValue(config, 'apiToken'),
+  })
+
+  const tokenRef = (rawRef = rowValue(config, 'apiTokenEnv')) =>
+    CREDENTIAL_REF.test(rawRef) ? rawRef : DEFAULT_TOKEN_REF
 
   /**
-   * The token and its layer. A failing credential provider falls through to
-   * the next layer: the viewer only reads, and the page reports the source.
+   * The token and its layer, given an already-resolved credential lookup when a
+   * credential service is present.
    * @param {Record<string, any> | null} file
    * @param {string} ref
+   * @param {string} legacyToken
+   * @param {boolean} hasCredentials
+   * @param {{value?: unknown, source?: unknown} | undefined} hit
    */
-  const resolveToken = async (file, ref) => {
-    const credentials = getCredentials()
-    if (credentials !== undefined) {
-      try {
-        const hit = await credentials.resolve(ref)
-        if (typeof hit?.value === 'string' && hit.value !== '') {
-          return { value: hit.value, source: 'credential', detail: typeof hit.source === 'string' ? hit.source : null }
-        }
-      } catch {
-        // The legacy and file layers still apply.
+  const finishToken = (file, ref, legacyToken, hasCredentials, hit) => {
+    if (hasCredentials) {
+      if (typeof hit?.value === 'string' && hit.value !== '') {
+        return { value: hit.value, source: 'credential', detail: typeof hit.source === 'string' ? hit.source : null }
       }
     } else {
       const fromEnv = process.env[ref]
       if (typeof fromEnv === 'string' && fromEnv !== '') return { value: fromEnv, source: 'env', detail: null }
     }
-    const legacy = rowValue(config, 'apiToken')
-    if (legacy !== '') return { value: legacy, source: 'config', detail: null }
+    if (legacyToken !== '') return { value: legacyToken, source: 'config', detail: null }
     const fromFile = file?.apiToken
     if (typeof fromFile === 'string' && fromFile !== '') return { value: fromFile, source: 'file', detail: null }
     return { value: '', source: 'none', detail: null }
   }
 
-  const read = async () => {
-    const file = await readFileConfig()
-    const { apiUrl, bankId } = locate(file, true)
-    const ref = tokenRef()
-    const token = await resolveToken(file, ref)
+  const read = async (row = snapshotRow()) => {
+    // Snapshot all volatile row fields together before awaiting async I/O so a
+    // concurrent settings save cannot pair an old token with a new server URL.
+    const ref = tokenRef(row.apiTokenEnv)
+    const filePromise = readFileConfig()
+    const credentials = getCredentials()
+    /** @type {Record<string, any> | null} */
+    let file
+    /** @type {{value?: unknown, source?: unknown} | undefined} */
+    let hit
+    if (credentials !== undefined) {
+      // A failing credential provider falls through to the legacy and file layers.
+      ;[file, hit] = await Promise.all([
+        filePromise,
+        Promise.resolve().then(() => credentials.resolve(ref)).catch(() => undefined),
+      ])
+    } else {
+      file = await filePromise
+    }
+    const { apiUrl, bankId } = locate(file, row)
+    const token = finishToken(file, ref, row.apiToken, credentials !== undefined, hit)
     return {
       apiUrl: apiUrl.value,
       apiToken: token.value,
@@ -190,19 +207,20 @@ function createSettingsReader(config, getCredentials) {
 
   /** What the settings page shows from this request's resolved settings.
    * @param {Awaited<ReturnType<typeof read>>} effective
+   * @param {ReturnType<typeof snapshotRow>} [row]
    */
-  const describe = async (effective) => {
+  const describe = async (effective, row = snapshotRow()) => {
     const file = await readFileConfig()
-    const fallback = locate(file, false)
+    const fallback = locate(file, null)
     return {
-      values: { apiUrl: rowValue(config, 'apiUrl'), apiTokenEnv: rowValue(config, 'apiTokenEnv'), bankId: rowValue(config, 'bankId') },
+      values: { apiUrl: row.apiUrl, apiTokenEnv: row.apiTokenEnv, bankId: row.bankId },
       effective: { apiUrl: effective.apiUrl, bankId: effective.bankId, tokenRef: effective.tokenRef, sources: effective.sources },
       fallback: { apiUrl: fallback.apiUrl, bankId: fallback.bankId },
-      legacyToken: rowValue(config, 'apiToken') !== '',
+      legacyToken: row.apiToken !== '',
       configFile: { path: tildePath(configPath()), found: file !== null },
     }
   }
-  return Object.assign(read, { describe })
+  return Object.assign(read, { describe, snapshotRow, tokenRef })
 }
 
 // ------------------------------------------------------------------- upstream ---
@@ -286,11 +304,25 @@ function intParam(params, key, fallback, min, max) {
 /** One memory, normalized across the list shape (`fact_type`, string entities) and the detail shape (`type`, array entities). */
 function normalizeMemory(item) {
   if (item === null || typeof item !== 'object') return null
-  const entities = Array.isArray(item.entities)
-    ? item.entities
-    : typeof item.entities === 'string'
-      ? item.entities.split(',').map((part) => part.trim()).filter((part) => part !== '')
-      : []
+  let entities
+  if (Array.isArray(item.entities)) {
+    entities = item.entities
+  } else if (typeof item.entities === 'string' && item.entities !== '') {
+    entities = []
+    for (const part of item.entities.split(',')) {
+      const trimmed = part.trim()
+      if (trimmed !== '') entities.push(trimmed)
+    }
+  } else {
+    entities = []
+  }
+  const sourceMemories = []
+  if (Array.isArray(item.source_memories) && item.source_memories.length > 0) {
+    for (const raw of item.source_memories) {
+      const normalized = normalizeMemory(raw)
+      if (normalized !== null) sourceMemories.push(normalized)
+    }
+  }
   return {
     id: item.id ?? null,
     text: item.text ?? '',
@@ -312,7 +344,7 @@ function normalizeMemory(item) {
     consolidatedAt: item.consolidated_at ?? null,
     updatedAt: item.updated_at ?? null,
     sourceMemoryIds: Array.isArray(item.source_memory_ids) ? item.source_memory_ids : [],
-    sourceMemories: Array.isArray(item.source_memories) ? item.source_memories.map(normalizeMemory).filter(Boolean) : [],
+    sourceMemories,
   }
 }
 
@@ -333,6 +365,13 @@ function normalizeDocument(item) {
 /** One page tree node. */
 function normalizeNode(node) {
   if (node === null || typeof node !== 'object') return null
+  const children = []
+  if (Array.isArray(node.children) && node.children.length > 0) {
+    for (const child of node.children) {
+      const normalized = normalizeNode(child)
+      if (normalized !== null) children.push(normalized)
+    }
+  }
   return {
     id: node.id ?? null,
     kind: node.kind ?? null,
@@ -343,7 +382,7 @@ function normalizeNode(node) {
     isStale: node.is_stale === true,
     lastRefreshFailedAt: node.last_refresh_failed_at ?? null,
     trigger: node.trigger ?? null,
-    children: Array.isArray(node.children) ? node.children.map(normalizeNode).filter(Boolean) : [],
+    children,
   }
 }
 
@@ -364,22 +403,21 @@ const INSTRUCTION_FILES = ['AGENTS.md', 'CLAUDE.md', 'AGENTS.local.md', 'CLAUDE.
 const PROJECT_ROOT_MARKERS = ['.git']
 
 /** The two user-global roots: `$DSH_HOME` (or `~/.dsh`) and `$DSH_AGENTS_HOME` (or `~/.agents`). */
-function instructionHomes() {
+function instructionHomes(home) {
   const fromEnv = (key) => {
     const value = process.env[key]
     if (typeof value !== 'string' || value.trim() === '') return null
-    if (value === '~') return resolve(homedir())
-    return resolve(value.startsWith('~/') || value.startsWith('~\\') ? join(homedir(), value.slice(2)) : value)
+    if (value === '~') return resolve(home)
+    return resolve(value.startsWith('~/') || value.startsWith('~\\') ? join(home, value.slice(2)) : value)
   }
   return {
-    dshHome: fromEnv('DSH_HOME') ?? join(homedir(), '.dsh'),
-    agentsHome: fromEnv('DSH_AGENTS_HOME') ?? join(homedir(), '.agents'),
+    dshHome: fromEnv('DSH_HOME') ?? join(home, '.dsh'),
+    agentsHome: fromEnv('DSH_AGENTS_HOME') ?? join(home, '.agents'),
   }
 }
 
 /** A path under the home directory as `~/…`. */
-function tildePath(path) {
-  const home = homedir()
+function tildePath(path, home = homedir()) {
   if (path === home) return '~'
   return path.startsWith(home + sep) ? `~${path.slice(home.length)}` : path
 }
@@ -414,31 +452,75 @@ function ancestorChain(root, cwd) {
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
-    chain.unshift(dir)
+    chain.push(dir)
   }
+  chain.reverse()
   return chain
 }
 
-/** One candidate: null when unavailable; content withheld when the loader would ignore it as too large. */
-async function readCandidate(absolutePath, signal) {
+/** One candidate's metadata, or null when missing, unreadable, or not a regular file. */
+async function statCandidate(absolutePath, signal) {
+  if (signal.aborted) return null
   try {
     const info = await statOrNull(absolutePath, signal)
     signal.throwIfAborted()
     if (info === null || info.isFile() === false) return null
-    const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
-    if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
-    const parts = []
-    let bytes = 0
-    for await (const chunk of createReadStream(absolutePath, { encoding: 'utf8', signal })) {
-      bytes += Buffer.byteLength(chunk, 'utf8')
-      if (bytes > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
-      parts.push(chunk)
-    }
-    return { ...file, content: parts.join(''), tooLarge: false }
+    return info
   } catch {
     signal.throwIfAborted()
     return null
   }
+}
+
+/**
+ * Read one existing candidate from a single open FileHandle and verify its
+ * metadata did not change mid-read (retrying once on an in-place overwrite or
+ * replacement) so `size`, `modifiedAt`, and streamed content match one version;
+ * content is withheld when the loader would ignore it as too large.
+ * @param {string} absolutePath
+ * @param {AbortSignal} signal
+ */
+async function readCandidateContent(absolutePath, signal) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    signal.throwIfAborted()
+    let handle = null
+    let streamCreated = false
+    try {
+      handle = await open(absolutePath, 'r')
+      const info = await handle.stat()
+      signal.throwIfAborted()
+      if (info.isFile() === false) return null
+      const file = { absolutePath, size: info.size, modifiedAt: info.mtime.toISOString() }
+      if (info.size > MAX_INSTRUCTION_BYTES) return { ...file, content: null, tooLarge: true }
+      const parts = []
+      let bytes = 0
+      let tooLarge = false
+      const stream = createReadStream(absolutePath, { fd: handle, autoClose: true, encoding: 'utf8', signal })
+      streamCreated = true
+      for await (const chunk of stream) {
+        bytes += Buffer.byteLength(chunk, 'utf8')
+        if (bytes > MAX_INSTRUCTION_BYTES) {
+          tooLarge = true
+          break
+        }
+        parts.push(chunk)
+      }
+      const after = await statOrNull(absolutePath, signal)
+      signal.throwIfAborted()
+      const changed = after === null || after.ino !== info.ino || after.size !== info.size || after.mtimeMs !== info.mtimeMs
+      if (changed) {
+        if (attempt === 0) continue
+        return null
+      }
+      return tooLarge ? { ...file, content: null, tooLarge: true } : { ...file, content: parts.join(''), tooLarge: false }
+    } catch {
+      signal.throwIfAborted()
+      return null
+    } finally {
+      if (handle !== null && !streamCreated) await handle.close().catch(() => {})
+    }
+  }
+  return null
 }
 
 /**
@@ -450,8 +532,10 @@ async function readCandidate(absolutePath, signal) {
  * @param {AbortSignal} signal - cancelled when the browser disconnects.
  */
 async function discoverInstructions(cwd, signal) {
-  const { dshHome, agentsHome } = instructionHomes()
-  const groups = [{ scope: 'user', paths: [join(dshHome, 'AGENTS.md'), join(agentsHome, 'AGENTS.md')], display: tildePath }]
+  const home = homedir()
+  const { dshHome, agentsHome } = instructionHomes(home)
+  const formatUser = (path) => tildePath(path, home)
+  const groups = [{ scope: 'user', paths: [join(dshHome, 'AGENTS.md'), join(agentsHome, 'AGENTS.md')], display: formatUser }]
   const projectRoot = cwd === null ? null : await findProjectRoot(cwd, signal)
   if (projectRoot !== null) {
     const display = (path) => relative(projectRoot, path)
@@ -461,24 +545,38 @@ async function discoverInstructions(cwd, signal) {
   }
   const seen = new Set()
   const files = []
+  // Probe one directory group at a time concurrently so a cancelled scan stops
+  // before queueing stats for deeper directories, then stream existing files
+  // sequentially from a single open handle per file.
   for (const group of groups) {
-    const kept = []
+    signal.throwIfAborted()
+    const groupCandidates = []
     for (const path of group.paths) {
       if (seen.has(path)) continue
       seen.add(path)
-      const file = await readCandidate(path, signal)
+      groupCandidates.push({ path, scope: group.scope, displayPath: group.display(path) })
+    }
+    if (groupCandidates.length === 0) continue
+    const infos = await Promise.all(groupCandidates.map((candidate) => statCandidate(candidate.path, signal)))
+    signal.throwIfAborted()
+    /** @type {Map<string, string>} */
+    const kept = new Map()
+    for (let index = 0; index < groupCandidates.length; index++) {
+      if (infos[index] === null) continue
+      signal.throwIfAborted()
+      const candidate = groupCandidates[index]
+      const file = await readCandidateContent(candidate.path, signal)
       if (file === null) continue
-      const displayPath = group.display(path)
       const trimmed = file.content?.trim()
-      const original = trimmed === undefined ? undefined : kept.find((entry) => entry.trimmed === trimmed)
-      kept.push({ trimmed, displayPath })
-      files.push({ ...file, scope: group.scope, displayPath, duplicateOf: original?.displayPath ?? null })
+      const original = trimmed === undefined ? undefined : kept.get(trimmed)
+      if (trimmed !== undefined && original === undefined) kept.set(trimmed, candidate.displayPath)
+      files.push({ ...file, scope: candidate.scope, displayPath: candidate.displayPath, duplicateOf: original ?? null })
     }
   }
   return {
-    dshHome: tildePath(dshHome),
-    agentsHome: tildePath(agentsHome),
-    projectRoot: projectRoot === null ? null : tildePath(projectRoot),
+    dshHome: formatUser(dshHome),
+    agentsHome: formatUser(agentsHome),
+    projectRoot: projectRoot === null ? null : formatUser(projectRoot),
     files,
   }
 }
@@ -494,8 +592,11 @@ function listSessionDirectories(ctx) {
     const sessions = ctx.get?.('sessions')?.list?.()
     if (!Array.isArray(sessions)) return []
     const workingDirectory = ctx.get?.('workingDirectory')
+    const home = homedir()
     const directories = new Set()
-    for (const session of [...sessions].reverse()) {
+    const result = []
+    for (let index = sessions.length - 1; index >= 0; index--) {
+      const session = sessions[index]
       let cwd
       try {
         cwd = workingDirectory?.get(session)
@@ -503,10 +604,11 @@ function listSessionDirectories(ctx) {
         cwd = undefined
       }
       cwd ??= session?.header?.cwd
-      if (typeof cwd !== 'string' || isAbsolute(cwd) === false) continue
+      if (typeof cwd !== 'string' || isAbsolute(cwd) === false || directories.has(cwd)) continue
       directories.add(cwd)
+      result.push({ cwd, displayPath: tildePath(cwd, home) })
     }
-    return [...directories].map((cwd) => ({ cwd, displayPath: tildePath(cwd) }))
+    return result
   } catch {
     return []
   }
@@ -524,8 +626,21 @@ function cancelledResponse() {
   return new Response(null, { status: 499 })
 }
 
+/** Whether an Accept-Encoding header accepts gzip (respecting explicit q=0). */
+function acceptsGzipEncoding(accepts) {
+  if (accepts === '' || accepts.toLowerCase().includes('gzip') === false) return false
+  for (const entry of accepts.split(',')) {
+    const [encoding, ...parameters] = entry.trim().toLowerCase().split(';')
+    if (encoding !== 'gzip') continue
+    const quality = parameters.find((part) => part.trim().startsWith('q='))
+    if (quality === undefined || Number(quality.trim().slice(2)) > 0) return true
+  }
+  return false
+}
+
 /** DSH forwards the Fetch headers and body bytes directly to the browser. */
 async function jsonResponse(request, status, body) {
+  /** @type {Record<string, string>} */
   const headers = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
@@ -534,13 +649,7 @@ async function jsonResponse(request, status, body) {
   }
   if (status === 304) return new Response(null, { status, headers })
   let bytes = Buffer.from(JSON.stringify(body ?? null))
-  const accepts = request.headers.get('accept-encoding') ?? ''
-  const acceptsGzip = accepts.split(',').some((entry) => {
-    const [encoding, ...parameters] = entry.trim().toLowerCase().split(';')
-    const quality = parameters.find((part) => part.trim().startsWith('q='))
-    return encoding === 'gzip' && (quality === undefined || Number(quality.trim().slice(2)) > 0)
-  })
-  if (bytes.length >= COMPRESS_MIN_BYTES && acceptsGzip) {
+  if (bytes.length >= COMPRESS_MIN_BYTES && acceptsGzipEncoding(request.headers.get('accept-encoding') ?? '')) {
     try {
       bytes = await gzipAsync(bytes, { level: 5 })
       headers['content-encoding'] = 'gzip'
@@ -549,7 +658,8 @@ async function jsonResponse(request, status, body) {
     }
     if (request.signal.aborted) return cancelledResponse()
   }
-  return new Response(bytes, { status, headers: { ...headers, 'content-length': String(bytes.length) } })
+  headers['content-length'] = String(bytes.length)
+  return new Response(bytes, { status, headers })
 }
 
 /** A 4xx raised while reading the request; becomes its status and message. */
@@ -610,7 +720,7 @@ function requireRecord(value, idField = 'id') {
  * @returns the route list for `ctx.connection.fetch.register`.
  */
 function makeRoutes(readSettings, listDirectories, describeOwner) {
-  const route = (path, handle) => ({
+  const route = (path, handle, { needsSettings = true } = {}) => ({
     path,
     methods: ['GET'],
     requestBody: 'buffered',
@@ -619,12 +729,23 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       let secret = ''
       try {
         signal.throwIfAborted()
-        const settings = await readSettings()
-        secret = settings.apiToken
-        signal.throwIfAborted()
         const params = new URL(request.url).searchParams
-        const bank = params.get('bank') || settings.bankId
-        const outcome = await handle({ params, settings, bank, signal, get: (upstreamPath) => apiGet(settings, upstreamPath, signal) })
+        let settings = null
+        let bank = ''
+        if (needsSettings) {
+          settings = await readSettings()
+          secret = settings.apiToken
+          signal.throwIfAborted()
+          bank = params.get('bank') || settings.bankId
+        }
+        const outcome = await handle({
+          params,
+          settings,
+          bank,
+          signal,
+          setSecret: (value) => { secret = value },
+          get: (upstreamPath) => apiGet(settings, upstreamPath, signal),
+        })
         signal.throwIfAborted()
         if (outcome.body === null || outcome.body === undefined) {
           return jsonResponse(request, outcome.status === 200 ? 502 : outcome.status, { error: 'empty response from Hindsight' })
@@ -753,14 +874,19 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       const requested = params.get('cwd')
       const cwd = directories.some((entry) => entry.cwd === requested) ? requested : directories[0]?.cwd ?? null
       return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal)) } }
-    }),
+    }, { needsSettings: false }),
 
     // What the settings page needs to draw its fields: the row's own values,
     // what each empty field falls back to, and where the token comes from.
-    route(ROUTES.settings, async ({ settings }) => {
-      const described = await readSettings.describe(settings)
-      return { status: 200, body: { ...described, ...(await describeOwner(described.effective.tokenRef)) } }
-    }),
+    route(ROUTES.settings, async ({ signal, setSecret }) => {
+      const row = readSettings.snapshotRow()
+      const ref = readSettings.tokenRef(row.apiTokenEnv)
+      const [settings, owner] = await Promise.all([readSettings(row), describeOwner(ref)])
+      setSecret(settings.apiToken)
+      signal.throwIfAborted()
+      const described = await readSettings.describe(settings, row)
+      return { status: 200, body: { ...described, ...owner } }
+    }, { needsSettings: false }),
 
     // A read-only probe of the saved connection: one bank-list page.
     route(ROUTES.check, async ({ settings, get }) => {

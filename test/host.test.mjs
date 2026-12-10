@@ -382,3 +382,166 @@ test('instruction size checks include decoded UTF-8 bytes and preserve stream bo
   assert.equal(unicode.content, multibyte)
   assert.equal(unicode.size, Buffer.byteLength(multibyte, 'utf8'))
 })
+
+test('instructions route skips Hindsight settings and credential lookups while preserving file order', async t => {
+  const { project, host: baseHost } = await instructionFixture(t)
+  const nested = join(project, 'a', 'b')
+  await mkdir(nested, { recursive: true })
+  await writeFile(join(project, 'AGENTS.md'), '# Root')
+  await writeFile(join(project, 'CLAUDE.md'), '  # Root\n')
+  await writeFile(join(nested, 'AGENTS.local.md'), '# Leaf')
+
+  const credCalls = []
+  const configRead = t.mock.method(fs.promises, 'readFile')
+  syncBuiltinESMExports()
+  t.after(() => { configRead.mock.restore(); syncBuiltinESMExports() })
+
+  const host = mount({}, {
+    sessions: { list: () => [{ header: { cwd: nested } }] },
+    credentials: { resolve: async (ref) => { credCalls.push(ref); return { value: 'tok', source: 'file' } } },
+  })
+  const result = await host.request('instructions')
+  assert.equal(result.status, 200)
+  assert.equal(credCalls.length, 0, 'instructions does not resolve Hindsight credentials')
+  assert.equal(configRead.mock.callCount(), 0, 'instructions does not read Hindsight config file')
+  assert.deepEqual(result.body.files.map(f => [f.displayPath, f.duplicateOf]), [
+    ['AGENTS.md', null],
+    ['CLAUDE.md', 'AGENTS.md'],
+    [join('a', 'b', 'AGENTS.local.md'), null],
+  ])
+  assert.ok(baseHost)
+})
+
+test('gzip accepts duplicate Accept-Encoding entries and serves small responses uncompressed', async () => {
+  const big = 'payload '.repeat(1000)
+  globalThis.fetch = async () => json({ id: 'doc', original_text: big })
+  const host = mount()
+  const dup = await host.request('document?id=doc', { headers: { 'accept-encoding': 'gzip;q=0, gzip;q=1' } })
+  assert.equal(dup.status, 200)
+  assert.equal(dup.headers['content-encoding'], 'gzip')
+  assert.equal(dup.body.originalText, big)
+
+  globalThis.fetch = async () => json({ total_nodes: 3 })
+  const small = await host.request('overview', { headers: { 'accept-encoding': 'gzip' } })
+  assert.equal(small.status, 200)
+  assert.equal(small.headers['content-encoding'], undefined)
+  assert.equal(small.headers.vary, 'accept-encoding')
+  assert.equal(Number(small.headers['content-length']), Buffer.byteLength(JSON.stringify(small.body)))
+})
+
+test('settings read and /settings snapshot URL and credential ref together across live config mutations', async () => {
+  const config = { apiUrl: 'http://service-a.test', apiToken: '', bankId: 'bank-a', apiTokenEnv: 'REF_A' }
+  const resolveGate = Promise.withResolvers()
+  const describeGate = Promise.withResolvers()
+  const resolvedRefs = []
+  const host = fetchHost()
+  const services = {
+    credentials: {
+      resolve: async (ref) => {
+        resolvedRefs.push(ref)
+        await resolveGate.promise
+        return { value: `tok-${ref}`, source: 'store' }
+      },
+      describe: async (ref) => {
+        await describeGate.promise
+        return { exists: true, owner: ref === 'REF_A' ? 'owner-a' : 'owner-b' }
+      },
+    },
+  }
+  apply({ ...host.ctx, get: (name) => services[name] }, config)
+
+  const seen = []
+  globalThis.fetch = async (url, init) => {
+    seen.push({ url: String(url), auth: init.headers.authorization })
+    return json({ total_nodes: 1 })
+  }
+  const pendingOverview = host.request('overview')
+  const pendingSettings = host.request('settings')
+  await new Promise((r) => setImmediate(r))
+  // Mutate the live config object held by the plugin while async lookups are pending.
+  config.apiUrl = 'http://service-b.test'
+  config.bankId = 'bank-b'
+  config.apiTokenEnv = 'REF_B'
+  resolveGate.resolve()
+  describeGate.resolve()
+  const [overviewRes, settingsRes] = await Promise.all([pendingOverview, pendingSettings])
+  assert.equal(overviewRes.status, 200)
+  assert.deepEqual(resolvedRefs, ['REF_A', 'REF_A'])
+  assert.deepEqual(seen, [{ url: 'http://service-a.test/v1/default/banks/bank-a/stats?refresh=false', auth: 'Bearer tok-REF_A' }])
+  assert.equal(settingsRes.status, 200)
+  assert.equal(settingsRes.body.values.apiUrl, 'http://service-a.test')
+  assert.equal(settingsRes.body.values.apiTokenEnv, 'REF_A')
+  assert.equal(settingsRes.body.effective.apiUrl, 'http://service-a.test')
+  assert.equal(settingsRes.body.effective.tokenRef, 'REF_A')
+})
+
+test('instructions metadata size matches the streamed file version even if modified mid-scan or in-place', async t => {
+  const { project, host } = await instructionFixture(t)
+  const first = join(project, 'AGENTS.md')
+  const second = join(project, 'CLAUDE.md')
+  await writeFile(first, '1')
+  await writeFile(second, '1')
+
+  const openStream = fs.createReadStream
+  let mutatedFirst = false
+  let mutatedSecond = false
+  const spy = t.mock.method(fs, 'createReadStream', (path, options) => {
+    if (path === first && !mutatedFirst) {
+      mutatedFirst = true
+      // Overwrite the currently opened file in place after handle.stat() and before reading.
+      fs.writeFileSync(first, '12345678')
+    }
+    if (path === first && !mutatedSecond) {
+      mutatedSecond = true
+      fs.writeFileSync(second, '123456789012345678')
+    }
+    return openStream(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+
+  const result = await host.request('instructions')
+  assert.equal(result.status, 200)
+  const firstEntry = result.body.files.find((f) => f.displayPath === 'AGENTS.md')
+  const secondEntry = result.body.files.find((f) => f.displayPath === 'CLAUDE.md')
+  assert.ok(firstEntry)
+  assert.equal(firstEntry.content, '12345678')
+  assert.equal(firstEntry.size, 8)
+  assert.ok(secondEntry)
+  assert.equal(secondEntry.content, '123456789012345678')
+  assert.equal(secondEntry.size, 18)
+})
+
+test('instructions skips deleted files and retries when a file grows past the limit mid-read', async t => {
+  const { project, host } = await instructionFixture(t)
+  const grown = join(project, 'AGENTS.md')
+  const removed = join(project, 'CLAUDE.md')
+  await writeFile(grown, '1')
+  await writeFile(removed, 'temp')
+
+  const openStream = fs.createReadStream
+  let grewOnce = false
+  let removedOnce = false
+  const spy = t.mock.method(fs, 'createReadStream', (path, options) => {
+    if (path === grown && !grewOnce) {
+      grewOnce = true
+      fs.writeFileSync(grown, 'x'.repeat(1024 * 1024 + 1))
+    }
+    if (path === removed && !removedOnce) {
+      removedOnce = true
+      fs.unlinkSync(removed)
+    }
+    return openStream(path, options)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+
+  const result = await host.request('instructions')
+  assert.equal(result.status, 200)
+  const grownEntry = result.body.files.find((f) => f.displayPath === 'AGENTS.md')
+  assert.ok(grownEntry)
+  assert.equal(grownEntry.tooLarge, true)
+  assert.equal(grownEntry.size, 1024 * 1024 + 1)
+  assert.equal(grownEntry.content, null)
+  assert.equal(result.body.files.find((f) => f.displayPath === 'CLAUDE.md'), undefined)
+})

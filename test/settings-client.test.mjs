@@ -446,3 +446,13 @@ test('a page reopened behind a pending removal shows the token state after it', 
   assert.match(page.text(), /No token/)
   assert.equal(page.button('Remove saved token'), undefined)
 })
+
+test('save reuses settled settings info without a redundant /settings refetch', async () => {
+  const page = await mountSettings({ value: { apiUrl: 'http://old.test' } })
+  const start = page.requests.length
+  await page.type('apiUrl', 'http://new.test')
+  await page.click('Save and test')
+  const routes = page.requests.slice(start).map((url) => url.pathname.split('/').at(-1))
+  assert.deepEqual(routes, ['settings', 'check'])
+  assert.match(page.text(), /Connected · 2 banks/)
+})

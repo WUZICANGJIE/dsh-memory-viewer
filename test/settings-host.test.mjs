@@ -146,3 +146,26 @@ test('upstream and transport error text is scrubbed of the token', async (t) => 
   assert.ok(!JSON.stringify(response.body).includes('echoed-secret'))
   assert.match(response.body.error, /\[redacted\]/)
 })
+
+test('settings route resolves and describes credentials concurrently', async (t) => {
+  await configFile(t, { apiUrl: 'http://file.test' })
+  const describeStarted = Promise.withResolvers()
+  const resolveStarted = Promise.withResolvers()
+  const credentials = {
+    resolve: async () => {
+      resolveStarted.resolve()
+      await describeStarted.promise
+      return { value: 'tok', source: 'file' }
+    },
+    describe: async () => {
+      describeStarted.resolve()
+      await resolveStarted.promise
+      return { configured: true, writable: true, source: 'file' }
+    },
+  }
+  const host = mount(Config({}), { credentials })
+  const { status, body } = await host.request('settings')
+  assert.equal(status, 200)
+  assert.equal(body.effective.sources.apiToken, 'credential')
+  assert.equal(body.token.configured, true)
+})

@@ -2,8 +2,12 @@ import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import React, { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
+// react-dom detects input-event support when first loaded; give it a DOM first.
+const bootstrap = new JSDOM('<!doctype html><html><body></body></html>')
+globalThis.window = bootstrap.window
+globalThis.document = bootstrap.window.document
+const { createRoot } = await import('react-dom/client')
 import { MEMORY, DOCUMENT, PAGE, INSTRUCTIONS } from './support/fixtures.mjs'
 
 const SOURCE = await readFile(new URL('../client.js', import.meta.url), 'utf8')
@@ -95,6 +99,10 @@ async function mount({
   return {
     requests, active, button,
     set total(value) { total = value },
+    async setLocale(next) {
+      locale = next
+      await act(async () => { root.render(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component))) })
+    },
     async click(label) { const element = button(label); assert.ok(element, `button ${label} exists`); await act(async () => element.click()) },
     async row() { await act(async () => active().querySelector('.hv-row').click()) },
     last: route => requests.filter(url => url.pathname.endsWith('/'+route)).at(-1),
@@ -380,4 +388,66 @@ test('the instructions tab works while Hindsight is unreachable', async () => {
   assert.ok(pane)
   assert.equal(pane.querySelectorAll('.hv-row').length, 3)
   assert.equal(pane.querySelector('[role="alert"]'), null, 'Hindsight errors stay on the bank tabs')
+})
+
+test('routine browsing and search typing skip hidden tabs, header, and open details', async () => {
+  let segmentedTabsRenders = 0
+  let markdownRenders = 0
+  let menuRenders = 0
+  const instrumented = new Proxy(primitives, {
+    get: (target, key) => {
+      if (key === 'SegmentedTabs') return (props) => { segmentedTabsRenders++; return target.SegmentedTabs(props) }
+      if (key === 'MarkdownText') return (props) => { markdownRenders++; return target.MarkdownText(props) }
+      if (key === 'Menu') return (props) => { menuRenders++; return target.Menu(props) }
+      return target[key]
+    },
+  })
+  const pageNode = { ...PAGE, kind: 'page', children: [] }
+  const viewer = await mount({ resolvePrimitives: () => instrumented, pageRoots: [pageNode] })
+  await viewer.row()
+  await viewer.click('Documents')
+  await viewer.row()
+  await viewer.click('Pages')
+  await viewer.row()
+  await viewer.click('Memories')
+
+  // Routine browsing on Memories must not re-render PageHeader or hidden PagesTab MarkdownText.
+  const tabsBefore = segmentedTabsRenders
+  const mdBefore = markdownRenders
+  await viewer.click('World')
+  await viewer.click('All types')
+  await viewer.click('Next')
+  assert.equal(segmentedTabsRenders, tabsBefore, 'routine list fetches do not re-render PageHeader')
+  assert.equal(markdownRenders, mdBefore, 'hidden PagesTab MarkdownText does not re-render during Memories browsing')
+
+  // Typing in search box must actually update the search query without re-rendering Dropdown, PageHeader, or hidden MarkdownText.
+  const menuBefore = menuRenders
+  const searchInput = viewer.active().querySelector('input[type="search"]')
+  for (const text of ['a', 'ab', 'abc']) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(searchInput, text)
+      searchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+  }
+  assert.equal(searchInput.value, 'abc', 'search input received typed text')
+  assert.equal(menuRenders, menuBefore, 'search typing does not re-render Dropdown')
+  assert.equal(segmentedTabsRenders, tabsBefore, 'search typing does not re-render PageHeader')
+  assert.equal(markdownRenders, mdBefore, 'search typing does not re-render hidden MarkdownText')
+  // Wait for the 250ms search debounce and confirm the backend actually received q=abc.
+  await act(async () => { await new Promise(r => setTimeout(r, 300)) })
+  assert.equal(viewer.last('memories')?.searchParams.get('q'), 'abc', 'debounced search actually queries q=abc')
+  assert.equal(segmentedTabsRenders, tabsBefore, 'search fetch does not re-render PageHeader')
+  assert.equal(markdownRenders, mdBefore, 'search fetch does not re-render hidden MarkdownText')
+})
+
+test('locale switch updates hidden kept-alive tabs and memoized labels on return', async () => {
+  const viewer = await mount({ locale: 'en' })
+  await viewer.click('Documents')
+  await viewer.setLocale('zh')
+  // Header tabs update immediately while on Documents.
+  assert.ok(viewer.button('记忆'), 'header tab switched to Chinese')
+  await viewer.click('记忆')
+  // State filter menu items inside the previously hidden MemoriesTab also updated to Chinese.
+  assert.ok(viewer.button('有效'), 'state filter label in returning MemoriesTab updated to Chinese')
+  assert.equal(viewer.button('Valid'), undefined, 'stale English state filter label is gone')
 })

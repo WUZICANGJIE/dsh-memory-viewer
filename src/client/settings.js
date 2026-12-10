@@ -166,7 +166,8 @@ export function createSettingsPage(React, P) {
 
   /**
    * @param {{t: Translate, info: SettingsInfo, form: ConfigForm, credentials: CredentialWriter | null,
-   *   memory: DraftMemory | null, memoryKey: string, namespace: string, current: () => boolean, reloadInfo: () => Promise<SettingsInfo | null>,
+   *   memory: DraftMemory | null, memoryKey: string, namespace: string, current: () => boolean,
+   *   reloadInfo: (next?: SettingsInfo) => Promise<SettingsInfo | null>,
    *   onBack?: () => void, standalone: boolean}} props
    */
   function Editor({ t, info, form, credentials, memory, memoryKey, namespace, current, reloadInfo, onBack, standalone }) {
@@ -375,7 +376,9 @@ export function createSettingsPage(React, P) {
         const served = await settledInfo(saved, active)
         if (!active()) return
         if (served === null) { setNotice('notApplied'); return }
-        await reloadInfo()
+        // Only reuse `served` if no other editor started a write or token removal meanwhile.
+        const uncontested = (memory?.started(namespace) ?? 0) === mark
+        await reloadInfo(uncontested ? served : undefined)
         if (!active()) return
         // Report only a test of this save: same served connection, no write since.
         await check((outcome) => (memory?.started(namespace) ?? 0) === mark &&
@@ -609,7 +612,11 @@ export function createSettingsPage(React, P) {
     const [attempt, setAttempt] = useState(0)
     const mounted = useRef(true)
     useEffect(() => () => { mounted.current = false }, [])
-    const reloadInfo = useCallback(async () => {
+    const reloadInfo = useCallback(async (/** @type {SettingsInfo} */ next) => {
+      if (next !== undefined) {
+        if (mounted.current && current()) setState({ info: next })
+        return next
+      }
       try {
         const info = /** @type {SettingsInfo} */ (await api(ROUTES.settings))
         if (mounted.current && current()) setState({ info })

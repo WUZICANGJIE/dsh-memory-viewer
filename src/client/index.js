@@ -88,6 +88,23 @@ window.__ModuleLoader__.load({
     // -------------------------------------------------------------- formats ---
 
     const dateFormats = new Map()
+    /** @type {Intl.NumberFormat | null} */
+    let numberFormat = null
+    let cachedYear = 0
+    let cachedYearStart = 0
+    let cachedYearEnd = 0
+
+    /** Current local calendar year, cached until the year boundary. */
+    function currentYear() {
+      const now = Date.now()
+      if (now < cachedYearStart || now >= cachedYearEnd) {
+        const current = new Date(now)
+        cachedYear = current.getFullYear()
+        cachedYearStart = new Date(cachedYear, 0, 1).getTime()
+        cachedYearEnd = new Date(cachedYear + 1, 0, 1).getTime()
+      }
+      return cachedYear
+    }
 
     /** A cached Intl formatter: constructing one per row is the slow part of toLocaleString.
      * @param {string} kind
@@ -115,6 +132,13 @@ window.__ModuleLoader__.load({
       return Number.isNaN(date.getTime()) ? null : date
     }
 
+    /** Compact date-time for an already-parsed Date.
+     * @param {Date} date
+     */
+    function formatShortDate(date) {
+      return dateFormat(date.getFullYear() === currentYear() ? 'short' : 'date').format(date)
+    }
+
     /** Full local date-time, or an em dash for a missing value.
      * @param {unknown} value
      */
@@ -130,8 +154,7 @@ window.__ModuleLoader__.load({
     function formatShortTime(value) {
       if (typeof value !== 'string' || value === '') return '—'
       const date = parseTime(value)
-      if (date === null) return value
-      return dateFormat(date.getFullYear() === new Date().getFullYear() ? 'short' : 'date').format(date)
+      return date === null ? value : formatShortDate(date)
     }
 
     /** Grouped integer, or an em dash.
@@ -139,7 +162,8 @@ window.__ModuleLoader__.load({
      */
     function formatCount(value) {
       if (typeof value !== 'number' || Number.isFinite(value) === false) return '—'
-      return value.toLocaleString()
+      numberFormat ??= new Intl.NumberFormat()
+      return numberFormat.format(value)
     }
 
     /** A byte count in B, KB or MB.
@@ -225,7 +249,7 @@ window.__ModuleLoader__.load({
      * market's source and sort pickers).
      * @param {{label: string, value: string, items: import('./types/host.js').MenuItem[], onChange: (id: string) => void, disabled?: boolean}} props
      */
-    function Dropdown({ label, value, items, onChange, disabled }) {
+    const Dropdown = memo(/** @param {{label: string, value: string, items: import('./types/host.js').MenuItem[], onChange: (id: string) => void, disabled?: boolean}} props */ function Dropdown({ label, value, items, onChange, disabled }) {
       const [open, setOpen] = useState(false)
       const current = items.find((item) => item.id === value)
       return h(P.Menu, {
@@ -257,7 +281,7 @@ window.__ModuleLoader__.load({
           h(P.IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true }),
         ),
       })
-    }
+    })
 
     // ------------------------------------------------------------ fragments ---
 
@@ -303,7 +327,9 @@ window.__ModuleLoader__.load({
      */
     function Time({ value }) {
       if (typeof value !== 'string' || value === '') return null
-      return h('time', { dateTime: value, title: formatTime(value) }, formatShortTime(value))
+      const date = parseTime(value)
+      if (date === null) return h('time', { dateTime: value, title: value }, value)
+      return h('time', { dateTime: value, title: dateFormat('full').format(date) }, formatShortDate(date))
     }
 
     /** Tag list for a detail card.
@@ -491,10 +517,8 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** The open detail owns its request so closing it releases the uncached response.
-     * @param {import('./types/ui.js').DetailProps} props
-     */
-    function DetailBody(props) {
+    /** The open detail owns its request so closing it releases the uncached response. */
+    const DetailBody = memo(/** @param {import('./types/ui.js').DetailProps} props */ function DetailBody(props) {
       const { kind, bank, id, reload, cache, active, onBusy, render, t } = props
       const path = API[kind]
       const request = useApi(path, { bank, id }, { reload, cache, active })
@@ -508,7 +532,7 @@ window.__ModuleLoader__.load({
       if (request.error !== null) return h(Failure, { message: request.error, t })
       if (request.current === false || request.data === null) return null
       return render(request.data)
-    }
+    })
 
     /** Snap a scroll container back to its top whenever `dependency` changes.
      * @param {unknown} dependency
@@ -536,10 +560,8 @@ window.__ModuleLoader__.load({
 
     // --------------------------------------------------------------- detail ---
 
-    /** Full memory detail, including provenance links.
-     * @param {{memory: Memory, onOpenDocument: (id: string) => void, onOpenMemory: (id: string) => void, t: Translate}} props
-     */
-    function MemoryDetail({ memory, onOpenDocument, onOpenMemory, t }) {
+    /** Full memory detail, including provenance links. */
+    const MemoryDetail = memo(/** @param {{memory: Memory, onOpenDocument: (id: string) => void, onOpenMemory: (id: string) => void, t: Translate}} props */ function MemoryDetail({ memory, onOpenDocument, onOpenMemory, t }) {
       const documentId = memory.documentId
       return h(
         'article',
@@ -609,7 +631,7 @@ window.__ModuleLoader__.load({
           ],
         }),
       )
-    }
+    })
 
     // ---------------------------------------------------------- memories tab ---
 
@@ -688,6 +710,19 @@ window.__ModuleLoader__.load({
       )
       const retryList = useCallback(() => setRetry((value) => value + 1), [])
       const close = useCallback(() => setSelectedId(null), [])
+      const stateItems = useMemo(
+        () => [
+          { id: 'valid', label: t('state.valid') },
+          { id: 'invalidated', label: t('state.invalidated') },
+          { id: 'all', label: t('state.all') },
+        ],
+        [t],
+      )
+      const onStateChange = useCallback((/** @type {string} */ id) => setStateFilter(id === 'all' ? '' : id), [])
+      const renderMemory = useCallback(
+        (/** @type {Memory} */ memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
+        [openDocument, t],
+      )
 
       const items = Array.isArray(list.data?.items) ? list.data.items : []
       const total = typeof list.data?.total === 'number' ? list.data.total : 0
@@ -706,7 +741,7 @@ window.__ModuleLoader__.load({
                   h(DetailBody, {
                     key: selectedId, kind: 'memory', bank, id: selectedId, reload, cache, active, onBusy, t,
                     onMissing: retryList,
-                    render: (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
+                    render: renderMemory,
                   }),
                 ),
         },
@@ -734,12 +769,8 @@ window.__ModuleLoader__.load({
           h(Dropdown, {
             label: t('filter.state'),
             value: stateFilter === '' ? 'all' : stateFilter,
-            items: [
-              { id: 'valid', label: t('state.valid') },
-              { id: 'invalidated', label: t('state.invalidated') },
-              { id: 'all', label: t('state.all') },
-            ],
-            onChange: (id) => setStateFilter(id === 'all' ? '' : id),
+            items: stateItems,
+            onChange: onStateChange,
           }),
           docFilter === null
             ? null
@@ -767,10 +798,8 @@ window.__ModuleLoader__.load({
 
     // --------------------------------------------------------- documents tab ---
 
-    /** One document detail: metadata, source text, and the memories it produced.
-     * @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props
-     */
-    function DocumentDetail({ document, onViewMemories, t }) {
+    /** One document detail: metadata, source text, and the memories it produced. */
+    const DocumentDetail = memo(/** @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props */ function DocumentDetail({ document, onViewMemories, t }) {
       const [expanded, setExpanded] = useState(false)
       const text = typeof document.originalText === 'string' ? document.originalText : null
       const long = text !== null && text.length > SOURCE_PREVIEW_CHARS
@@ -836,7 +865,7 @@ window.__ModuleLoader__.load({
           ],
         }),
       )
-    }
+    })
 
     const DocumentRow = memo(/** @param {{item: MemoryDocument, selected: boolean, onOpen: (id: string) => void, t: Translate}} props */ function DocumentRow({ item, selected, onOpen, t }) {
       return h(
@@ -890,6 +919,10 @@ window.__ModuleLoader__.load({
       )
       const retryList = useCallback(() => setRetry((value) => value + 1), [])
       const close = useCallback(() => setSelectedId(null), [])
+      const renderDocument = useCallback(
+        (/** @type {MemoryDocument} */ document) => h(DocumentDetail, { document, onViewMemories, t }),
+        [onViewMemories, t],
+      )
 
       const items = Array.isArray(list.data?.items) ? list.data.items : []
       const total = typeof list.data?.total === 'number' ? list.data.total : 0
@@ -907,7 +940,7 @@ window.__ModuleLoader__.load({
                   { label: t('bar.document'), onClose: close, scrollRef: detailRef, t },
                   h(DetailBody, {
                     key: selectedId, kind: 'document', bank, id: selectedId, reload, cache, active, onBusy, t,
-                    render: (document) => h(DocumentDetail, { document, onViewMemories, t }),
+                    render: renderDocument,
                   }),
                 ),
         },
@@ -994,10 +1027,8 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** One page, rendered with the host's markdown.
-     * @param {{page: Page, t: Translate}} props
-     */
-    function PageDetail({ page, t }) {
+    /** One page, rendered with the host's markdown. */
+    const PageDetail = memo(/** @param {{page: Page, t: Translate}} props */ function PageDetail({ page, t }) {
       const body = typeof page.body === 'string' && page.body.trim() !== '' ? page.body : null
       const labels = useMarkdownLabels(t)
       return h(
@@ -1013,7 +1044,7 @@ window.__ModuleLoader__.load({
           body === null ? h('p', { className: 'hv-note' }, t('state.empty.page')) : h('div', { className: 'hv-markdown' }, h(P.MarkdownText, { text: body, labels })),
         ),
       )
-    }
+    })
 
     /** The pages tab: grouped tree, rendered page beside it.
      * @param {import('./types/ui.js').TabProps} props
@@ -1034,6 +1065,7 @@ window.__ModuleLoader__.load({
       )
       const retryTree = useCallback(() => setRetry((value) => value + 1), [])
       const close = useCallback(() => setSelectedId(null), [])
+      const renderPage = useCallback((/** @type {Page} */ page) => h(PageDetail, { page, t }), [t])
 
       return h(
         SplitPage,
@@ -1047,7 +1079,7 @@ window.__ModuleLoader__.load({
                   { label: t('bar.page'), onClose: close, scrollRef: detailRef, t },
                   h(DetailBody, {
                     key: selectedId, kind: 'page', bank, id: selectedId, reload, cache, active, onBusy, t,
-                    render: (page) => h(PageDetail, { page, t }),
+                    render: renderPage,
                   }),
                 ),
         },
@@ -1101,10 +1133,8 @@ window.__ModuleLoader__.load({
 
     const VIEWS = ['rendered', 'source']
 
-    /** One instruction file: rendered markdown or its source, with where it comes from.
-     * @param {{file: InstructionFile, t: Translate}} props
-     */
-    function InstructionDetail({ file, t }) {
+    /** One instruction file: rendered markdown or its source, with where it comes from. */
+    const InstructionDetail = memo(/** @param {{file: InstructionFile, t: Translate}} props */ function InstructionDetail({ file, t }) {
       const [view, setView] = useState('rendered')
       const labels = useMarkdownLabels(t)
       const content = typeof file.content === 'string' && file.content.trim() !== '' ? file.content : null
@@ -1148,7 +1178,7 @@ window.__ModuleLoader__.load({
           ],
         }),
       )
-    }
+    })
 
     /** The last segment of a path, for a compact directory label.
      * @param {string} path
@@ -1173,10 +1203,19 @@ window.__ModuleLoader__.load({
 
       /** @type {InstructionSet | null} */
       const data = request.data
-      const files = Array.isArray(data?.files) ? data.files : []
-      const selected = files.find((file) => file.absolutePath === selectedPath) ?? null
-      const userFiles = files.filter((file) => file.scope === 'user')
-      const projectFiles = files.filter((file) => file.scope === 'project')
+      const rawFiles = data?.files
+      const { files, userFiles, projectFiles } = useMemo(() => {
+        const list = Array.isArray(rawFiles) ? rawFiles : []
+        return {
+          files: list,
+          userFiles: list.filter((file) => file.scope === 'user'),
+          projectFiles: list.filter((file) => file.scope === 'project'),
+        }
+      }, [rawFiles])
+      const selected = useMemo(
+        () => (selectedPath === null ? null : files.find((file) => file.absolutePath === selectedPath) ?? null),
+        [files, selectedPath],
+      )
 
       /** @param {InstructionFile} file */
       const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t })
@@ -1238,39 +1277,73 @@ window.__ModuleLoader__.load({
      * Whether a manual refresh is still in flight: true from the click (a new
      * `reload` token) until its reads settle, held for at least
      * REFRESH_INDICATOR_MIN_MS so a fast refresh still registers.
+     *
+     * Child request busy states live in a ref while no manual refresh is active,
+     * so routine list/detail fetches never force Viewer (and its sibling tabs) to
+     * re-render.
      * @param {number} reload
-     * @param {boolean} busy
+     * @param {boolean} bankBusy
      */
-    function useRefreshStatus(reload, busy) {
+    function useRefreshStatus(reload, bankBusy) {
       const [startedAt, setStartedAt] = useState(/** @type {number | null} */ (null))
+      const [childBusy, setChildBusy] = useState(false)
+      const busyPaths = useRef(/** @type {Set<string>} */ (new Set()))
+      const startedAtRef = useRef(startedAt)
+      startedAtRef.current = startedAt
       const first = useRef(reload)
+
       useEffect(() => {
-        if (reload !== first.current) setStartedAt(Date.now())
+        if (reload !== first.current) {
+          const now = Date.now()
+          startedAtRef.current = now
+          setStartedAt(now)
+          setChildBusy(busyPaths.current.size > 0)
+        }
       }, [reload])
+
+      const onBusy = useCallback((/** @type {string} */ path, /** @type {boolean} */ busy) => {
+        const paths = busyPaths.current
+        const changed = busy ? !paths.has(path) : paths.has(path)
+        if (!changed) return
+        if (busy) paths.add(path)
+        else paths.delete(path)
+        if (startedAtRef.current !== null) setChildBusy(paths.size > 0)
+      }, [])
+
+      const busy = bankBusy || childBusy
       useEffect(() => {
         if (startedAt === null || busy) return undefined
-        const timer = setTimeout(() => setStartedAt(null), Math.max(0, REFRESH_INDICATOR_MIN_MS - (Date.now() - startedAt)))
+        const timer = setTimeout(() => {
+          startedAtRef.current = null
+          setStartedAt(null)
+        }, Math.max(0, REFRESH_INDICATOR_MIN_MS - (Date.now() - startedAt)))
         return () => clearTimeout(timer)
       }, [startedAt, busy])
-      return startedAt !== null
+
+      return { refreshing: startedAt !== null, onBusy }
     }
 
     /**
      * The heading every tab page scrolls with: title, counters, bank, refresh,
      * sections. A plain div, not <header>: skins animate `header:has([role=tablist])`
      * as the chat workspace header, and each tab page mounts its own heading.
-     * @param {import('./types/ui.js').HeaderProps} props
      */
-    function PageHeader({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
       const tabListId = React.useId()
-      /** @param {string} id */
-      const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` })
-      const bankItems =
-        banks !== null && banks.length > 0
-          ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id }))
-          : bank === null
-            ? []
-            : [{ id: bank, label: bank }]
+      const tabItems = useMemo(() => {
+        /** @param {string} id */
+        const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` })
+        return /** @type {[import('./types/host.js').TabItem, ...import('./types/host.js').TabItem[]]} */ ([tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)])
+      }, [tabListId, panelPrefix, t])
+      const bankItems = useMemo(
+        () =>
+          banks !== null && banks.length > 0
+            ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id }))
+            : bank === null
+              ? []
+              : [{ id: bank, label: bank }],
+        [banks, bank],
+      )
       const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt
       const bankTab = BANK_TABS.has(tab)
 
@@ -1287,12 +1360,12 @@ window.__ModuleLoader__.load({
       }
 
       function instructionsIntro() {
-        const files = instructions?.files ?? null
-        const loaded = files === null ? null : files.filter((file) => file.duplicateOf === null && file.tooLarge === false)
+        const fileCount = instructions?.fileCount ?? null
+        const loadedBytes = instructions?.loadedBytes ?? null
         const project = instructions?.projectRoot ?? null
         return [
-          h('span', { key: 'files', className: 'hv-stat' }, h('b', null, formatCount(files?.length)), ` ${t(files?.length === 1 ? 'stat.file' : 'stat.files')}`),
-          h('span', { key: 'loaded', className: 'hv-stat' }, `${t('stat.loaded')} `, h('b', null, loaded === null ? '—' : formatBytes(loaded.reduce((sum, file) => sum + file.size, 0)))),
+          h('span', { key: 'files', className: 'hv-stat' }, h('b', null, formatCount(fileCount)), ` ${t(fileCount === 1 ? 'stat.file' : 'stat.files')}`),
+          h('span', { key: 'loaded', className: 'hv-stat' }, `${t('stat.loaded')} `, h('b', null, loadedBytes === null ? '—' : formatBytes(loadedBytes))),
           instructions === null
             ? null
             : project === null
@@ -1300,12 +1373,17 @@ window.__ModuleLoader__.load({
               : h('span', { key: 'project', className: 'hv-stat', title: project }, `${t('stat.project')} `, h('b', null, baseName(project))),
         ]
       }
-      const directories = instructions?.directories ?? []
-      const directoryItems = directories.map((entry) => ({
-        id: entry.cwd,
-        label: entry.displayPath,
-        short: baseName(entry.displayPath),
-      }))
+      const rawDirectories = instructions?.directories
+      const directoryItems = useMemo(() => {
+        const directories = rawDirectories ?? []
+        return directories.length > 0
+          ? directories.map((entry) => ({
+              id: entry.cwd,
+              label: entry.displayPath,
+              short: baseName(entry.displayPath),
+            }))
+          : [{ id: '', label: t('instructions.noSession') }]
+      }, [rawDirectories, t])
       // Both kinds of tab fill the same intro line and toolbar slot, so the
       // sections below never move when switching between them.
       const intro = bankTab ? bankIntro() : instructionsIntro()
@@ -1329,9 +1407,9 @@ window.__ModuleLoader__.load({
               : h(Dropdown, {
                   label: t('label.directory'),
                   value: instructions?.cwd ?? '',
-                  items: directoryItems.length > 0 ? directoryItems : [{ id: '', label: t('instructions.noSession') }],
+                  items: directoryItems,
                   onChange: onDirectory,
-                  disabled: directoryItems.length === 0,
+                  disabled: (rawDirectories?.length ?? 0) === 0,
                 }),
             h(IconButton, { icon: 'refresh', label: t('action.refresh'), onClick: onRefresh, disabled: bankTab && !loaded, busy: refreshing }),
             onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: 'settings', label: t('action.settings'), onClick: onSettings }) : null,
@@ -1343,15 +1421,35 @@ window.__ModuleLoader__.load({
           label: t('label.sections'),
           value: tab,
           onChange: onTab,
-          items: [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)],
+          items: tabItems,
         }),
       )
-    }
+    })
+
+    /**
+     * Keep hidden tabs mounted (preserving filters, selection and scroll) while
+     * skipping re-renders for panes that remain inactive across Viewer updates.
+     */
+    const KeepAliveTab = memo(
+      /** @param {{active: boolean, children?: ReactNode}} props */
+      function KeepAliveTab({ children }) {
+        return children ?? null
+      },
+      (previous, next) => previous.active === false && next.active === false,
+    )
 
     /** The panel page: one kept-alive page per visited tab, sharing a heading.
      * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}}} props
      */
-    function Viewer({ t, settings }) {
+    function Viewer({ t: hostT, settings }) {
+      // Host `locale.bind()` returns a stable function across language switches.
+      // Derive a lightweight locale key so memoized labels/headers invalidate
+      // immediately when the active language changes without extra renders otherwise.
+      const localeKey = `${hostT('title')}\0${hostT('tab.memories')}\0${hostT('state.valid')}`
+      const t = useMemo(
+        () => /** @type {Translate} */ ((key, params) => hostT(key, params)),
+        [hostT, localeKey],
+      )
       const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get)
       const panelPrefix = React.useId()
       const [bank, setBank] = useState(readStoredBank)
@@ -1366,11 +1464,6 @@ window.__ModuleLoader__.load({
       if (cacheRef.current === null) cacheRef.current = createDetailCache()
       const cache = cacheRef.current
 
-      const [requestBusy, setRequestBusy] = useState(/** @type {Record<string, boolean>} */ ({}))
-      const onBusy = useCallback((path, busy) => {
-        setRequestBusy((current) => Boolean(current[path]) === busy ? current : { ...current, [path]: busy })
-      }, [])
-
       const [directory, setDirectory] = useState(/** @type {string | null} */ (null))
       const [instructionsRetry, setInstructionsRetry] = useState(0)
       const instructions = useApi(API.instructions, { cwd: directory ?? undefined }, { reload: `${reload}.${instructionsRetry}`, active: tab === 'instructions' })
@@ -1380,7 +1473,7 @@ window.__ModuleLoader__.load({
       const banksRequest = useApi(API.banks, { limit: 100 }, { reload, active: bankTab })
       const overview = useApi(API.overview, bank === null ? null : { bank }, { reload, active: bankTab })
       const bankBusy = bankTab && (banksRequest.loading || overview.loading)
-      const refreshing = useRefreshStatus(reload, bankBusy || Object.values(requestBusy).some(Boolean))
+      const { refreshing, onBusy } = useRefreshStatus(reload, bankBusy)
       const banks = Array.isArray(banksRequest.data?.banks) ? banksRequest.data.banks : null
 
       const showTab = useCallback((id) => {
@@ -1446,27 +1539,60 @@ window.__ModuleLoader__.load({
 
       // Counters belong to one bank: never show the previous bank's numbers.
       const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null
-      const bankKnown = bank !== null && (banks === null || banks.some((entry) => entry.bank_id === bank))
-      const errors = [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null)
+      const currentBankEntry = useMemo(
+        () => (bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null),
+        [banks, bank],
+      )
+      const bankKnown = bank !== null && (banks === null || currentBankEntry !== null)
+      const bankInfo = useMemo(() => ({ lastWriteAt: currentBankEntry?.last_write_at }), [currentBankEntry?.last_write_at])
+      const loaded = banksRequest.data !== null || banksRequest.error !== null
+      const errors = useMemo(
+        () => [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null),
+        [bank, banksRequest.error, overview.error],
+      )
 
-      const header = h(PageHeader, {
-        panelPrefix,
-        bank,
-        banks,
-        stats: overviewData?.stats ?? null,
-        bankInfo: { lastWriteAt: banks?.find((entry) => entry.bank_id === bank)?.last_write_at },
-        loaded: banksRequest.data !== null || banksRequest.error !== null,
-        refreshing,
-        errors,
-        tab,
-        onTab: showTab,
-        onBank: chooseBank,
-        onRefresh: refresh,
-        onSettings: openSettings,
-        instructions: instructions.data,
-        onDirectory: setDirectory,
-        t,
-      })
+      const headerInstructions = useMemo(() => {
+        const data = instructions.data
+        if (data === null) return null
+        const files = Array.isArray(data.files) ? data.files : null
+        let loadedBytes = null
+        if (files !== null) {
+          loadedBytes = 0
+          for (const file of files) {
+            if (file.duplicateOf === null && file.tooLarge === false) loadedBytes += file.size
+          }
+        }
+        return {
+          cwd: data.cwd ?? null,
+          projectRoot: data.projectRoot ?? null,
+          directories: data.directories,
+          fileCount: files === null ? null : files.length,
+          loadedBytes,
+        }
+      }, [instructions.data])
+
+      const header = useMemo(
+        () =>
+          h(PageHeader, {
+            panelPrefix,
+            bank,
+            banks,
+            stats: overviewData?.stats ?? null,
+            bankInfo,
+            loaded,
+            refreshing,
+            errors,
+            tab,
+            onTab: showTab,
+            onBank: chooseBank,
+            onRefresh: refresh,
+            onSettings: openSettings,
+            instructions: headerInstructions,
+            onDirectory: setDirectory,
+            t,
+          }),
+        [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t],
+      )
 
       const renderTab = (id) => {
         const shared = { header, bank, t, reload, cache, active: tab === id, onBusy }
@@ -1492,7 +1618,7 @@ window.__ModuleLoader__.load({
                 'data-active': tab === id,
                 className: `hv-pane${tab === id ? '' : ' hv-pane-off'}`,
               },
-              renderTab(id),
+              h(KeepAliveTab, { active: tab === id }, renderTab(id)),
             )
           : null,
       )

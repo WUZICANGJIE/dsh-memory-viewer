@@ -1,8 +1,8 @@
 {
   "name": "dsh-memory-viewer",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
-  "description": "Read-only memory viewer panel: browse the memories, documents and pages of the Hindsight bank your agent remembers with, and the AGENTS.md instructions it loads.",
+  "description": "Browse Hindsight memories, documents, pages and agent instructions in read-only mode.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

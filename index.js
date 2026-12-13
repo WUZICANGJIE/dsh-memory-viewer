@@ -63,6 +63,10 @@ import { ROUTES } from './shared/routes.js'
 
 // ---------------------------------------------------------------- settings ---
 
+function isMissingFile(error) {
+  return error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
+}
+
 /** Path of the Hindsight coding-agent config this Host reads. */
 function configPath() {
   const override = process.env.HINDSIGHT_CONFIG
@@ -100,16 +104,23 @@ function createSettingsReader(config, getCredentials) {
 
   // One read per TTL window, shared by every request that lands inside it —
   // including a missing or broken file, which would otherwise be re-read per request.
-  const readFileConfig = () => {
+  const readFileConfig = (noteFailure) => {
     const now = Date.now()
     if (cached !== null && now - cachedAt < CONFIG_TTL_MS) return cached
     cachedAt = now
     cached = readFile(configPath(), 'utf8').then(
       (text) => {
         const value = JSON.parse(text)
-        return value !== null && typeof value === 'object' && Array.isArray(value) === false ? value : null
+        if (value !== null && typeof value === 'object' && !Array.isArray(value)) return value
+        noteFailure('config', 'invalid')
+        return null
       },
-    ).catch(() => null)
+    ).catch((error) => {
+      if (!isMissingFile(error)) {
+        noteFailure('config', error instanceof SyntaxError ? 'invalid' : 'read')
+      }
+      return null
+    })
     return cached
   }
 
@@ -175,12 +186,12 @@ function createSettingsReader(config, getCredentials) {
     return { value: '', source: 'none', detail: null }
   }
 
-  const read = async (row = snapshotRow()) => {
+  const read = async (noteFailure, row = snapshotRow()) => {
     // Snapshot all volatile row fields together before awaiting async I/O so a
     // concurrent settings save cannot pair an old token with a new server URL.
     const ref = tokenRef(row.apiTokenEnv)
-    const filePromise = readFileConfig()
-    const credentials = getCredentials()
+    const filePromise = readFileConfig(noteFailure)
+    const credentials = getCredentials(noteFailure)
     /** @type {Record<string, any> | null} */
     let file
     /** @type {{value?: unknown, source?: unknown} | undefined} */
@@ -189,7 +200,10 @@ function createSettingsReader(config, getCredentials) {
       // A failing credential provider falls through to the legacy and file layers.
       ;[file, hit] = await Promise.all([
         filePromise,
-        Promise.resolve().then(() => credentials.resolve(ref)).catch(() => undefined),
+        Promise.resolve().then(() => credentials.resolve(ref)).catch(() => {
+          noteFailure('credentials', 'resolve')
+          return undefined
+        }),
       ])
     } else {
       file = await filePromise
@@ -209,8 +223,8 @@ function createSettingsReader(config, getCredentials) {
    * @param {Awaited<ReturnType<typeof read>>} effective
    * @param {ReturnType<typeof snapshotRow>} [row]
    */
-  const describe = async (effective, row = snapshotRow()) => {
-    const file = await readFileConfig()
+  const describe = async (noteFailure, effective, row = snapshotRow()) => {
+    const file = await readFileConfig(noteFailure)
     const fallback = locate(file, null)
     return {
       values: { apiUrl: row.apiUrl, apiTokenEnv: row.apiTokenEnv, bankId: row.bankId },
@@ -243,12 +257,13 @@ function redact(text, secret) {
  * One upstream GET against Hindsight.
  * @returns `{status, body}`; a transport failure becomes 502 with a message.
  */
-async function apiGet(settings, pathAndQuery, signal) {
+async function apiGet(settings, pathAndQuery, { signal, purpose, noteFailure }) {
   const url = `${settings.apiUrl}${pathAndQuery}`
   const headers = { accept: 'application/json' }
   if (settings.apiToken !== '') {
     // Refuse before fetch, whose error message would quote the whole header.
     if (!HEADER_SAFE.test(settings.apiToken)) {
+      noteFailure('credentials', 'token')
       return { status: 502, body: { error: 'the Hindsight API token contains characters that cannot be sent in an HTTP header', code: 'token' } }
     }
     headers.authorization = `Bearer ${settings.apiToken}`
@@ -263,19 +278,27 @@ async function apiGet(settings, pathAndQuery, signal) {
       try {
         body = JSON.parse(text)
       } catch {
+        noteFailure('response', 'invalid_json')
         return { status: 502, body: { error: 'Hindsight returned an invalid JSON response' } }
       }
     }
     if (response.ok === false) {
+      // Retain can replace a listed memory before the panel requests its detail.
+      const retired = purpose === 'memory' && response.status === 404
+      if (!retired && response.status !== 304) {
+        noteFailure('upstream', response.status === 401 || response.status === 403 ? 'auth' : 'http')
+      }
       const detail = typeof body?.detail === 'string' ? body.detail : typeof body?.error === 'string' ? body.error : `Hindsight answered ${response.status}`
       return { status: response.status, body: { error: redact(detail, settings.apiToken) } }
     }
     if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      noteFailure('response', 'invalid_object')
       return { status: 502, body: { error: 'Hindsight returned an invalid response object' } }
     }
     return { status: 200, body }
   } catch (error) {
     const timedOut = error?.name === 'AbortError' && signal.aborted === false
+    noteFailure('upstream', timedOut ? 'timeout' : 'unreachable')
     const message = timedOut ? `Hindsight did not answer within ${UPSTREAM_TIMEOUT_MS} ms` : `cannot reach Hindsight at ${settings.apiUrl}: ${error?.message ?? String(error)}`
     return { status: 502, body: { error: redact(message, settings.apiToken), code: timedOut ? 'timeout' : 'unreachable' } }
   } finally {
@@ -428,7 +451,7 @@ async function statOrNull(path, signal) {
   try {
     return await stat(path)
   } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    if (isMissingFile(error)) return null
     throw error
   }
 }
@@ -459,7 +482,7 @@ function ancestorChain(root, cwd) {
 }
 
 /** One candidate's metadata, or null when missing, unreadable, or not a regular file. */
-async function statCandidate(absolutePath, signal) {
+async function statCandidate(absolutePath, signal, noteFailure) {
   if (signal.aborted) return null
   try {
     const info = await statOrNull(absolutePath, signal)
@@ -468,6 +491,7 @@ async function statCandidate(absolutePath, signal) {
     return info
   } catch {
     signal.throwIfAborted()
+    noteFailure('instructions', 'stat')
     return null
   }
 }
@@ -480,7 +504,7 @@ async function statCandidate(absolutePath, signal) {
  * @param {string} absolutePath
  * @param {AbortSignal} signal
  */
-async function readCandidateContent(absolutePath, signal) {
+async function readCandidateContent(absolutePath, signal, noteFailure) {
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted()
     let handle = null
@@ -513,8 +537,9 @@ async function readCandidateContent(absolutePath, signal) {
         return null
       }
       return tooLarge ? { ...file, content: null, tooLarge: true } : { ...file, content: parts.join(''), tooLarge: false }
-    } catch {
+    } catch (error) {
       signal.throwIfAborted()
+      if (!isMissingFile(error)) noteFailure('instructions', 'read')
       return null
     } finally {
       if (handle !== null && !streamCreated) await handle.close().catch(() => {})
@@ -531,7 +556,7 @@ async function readCandidateContent(absolutePath, signal) {
  * @param {string | null} cwd - absolute working directory, or null for the user-global files alone.
  * @param {AbortSignal} signal - cancelled when the browser disconnects.
  */
-async function discoverInstructions(cwd, signal) {
+async function discoverInstructions(cwd, signal, noteFailure) {
   const home = homedir()
   const { dshHome, agentsHome } = instructionHomes(home)
   const formatUser = (path) => tildePath(path, home)
@@ -557,7 +582,7 @@ async function discoverInstructions(cwd, signal) {
       groupCandidates.push({ path, scope: group.scope, displayPath: group.display(path) })
     }
     if (groupCandidates.length === 0) continue
-    const infos = await Promise.all(groupCandidates.map((candidate) => statCandidate(candidate.path, signal)))
+    const infos = await Promise.all(groupCandidates.map((candidate) => statCandidate(candidate.path, signal, noteFailure)))
     signal.throwIfAborted()
     /** @type {Map<string, string>} */
     const kept = new Map()
@@ -565,7 +590,7 @@ async function discoverInstructions(cwd, signal) {
       if (infos[index] === null) continue
       signal.throwIfAborted()
       const candidate = groupCandidates[index]
-      const file = await readCandidateContent(candidate.path, signal)
+      const file = await readCandidateContent(candidate.path, signal, noteFailure)
       if (file === null) continue
       const trimmed = file.content?.trim()
       const original = trimmed === undefined ? undefined : kept.get(trimmed)
@@ -587,7 +612,7 @@ async function discoverInstructions(cwd, signal) {
  * them still serves the user-global files.
  * @returns `{cwd, displayPath}` entries; empty when sessions are unavailable.
  */
-function listSessionDirectories(ctx) {
+function listSessionDirectories(ctx, noteFailure) {
   try {
     const sessions = ctx.get?.('sessions')?.list?.()
     if (!Array.isArray(sessions)) return []
@@ -601,6 +626,7 @@ function listSessionDirectories(ctx) {
       try {
         cwd = workingDirectory?.get(session)
       } catch {
+        noteFailure('instructions', 'directory')
         cwd = undefined
       }
       cwd ??= session?.header?.cwd
@@ -610,11 +636,23 @@ function listSessionDirectories(ctx) {
     }
     return result
   } catch {
+    noteFailure('instructions', 'sessions')
     return []
   }
 }
 
 // ------------------------------------------------------------------- routing ---
+
+// Fail closed if a new call site accidentally supplies free-form data.
+const FAILURE_CODES = {
+  config: ['read', 'invalid'],
+  credentials: ['lookup', 'resolve', 'describe', 'token'],
+  settings: ['read'],
+  upstream: ['auth', 'http', 'timeout', 'unreachable'],
+  response: ['invalid_json', 'invalid_object', 'invalid_shape', 'empty'],
+  instructions: ['sessions', 'directory', 'discovery', 'stat', 'read'],
+  request: ['unexpected'],
+}
 
 /** Bodies at least this large are gzipped when the browser accepts it. */
 const COMPRESS_MIN_BYTES = 4096
@@ -700,14 +738,16 @@ function normalizeList(body, normalize) {
 }
 
 /** Reject contract drift instead of silently displaying an empty bank. */
+class ResponseShapeError extends Error {}
+
 function requireArray(value, field) {
-  if (!Array.isArray(value)) throw new Error(`invalid Hindsight response: ${field} must be an array`)
+  if (!Array.isArray(value)) throw new ResponseShapeError(`invalid Hindsight response: ${field} must be an array`)
   return value
 }
 
 function requireRecord(value, idField = 'id') {
   if (value === null || typeof value !== 'object' || typeof value[idField] !== 'string' || value[idField] === '') {
-    throw new Error(`invalid Hindsight response: missing ${idField}`)
+    throw new ResponseShapeError(`invalid Hindsight response: missing ${idField}`)
   }
   return value
 }
@@ -720,20 +760,29 @@ function requireRecord(value, idField = 'id') {
  * @returns the route list for `ctx.connection.fetch.register`.
  */
 function makeRoutes(readSettings, listDirectories, describeOwner) {
-  const route = (path, handle, { needsSettings = true } = {}) => ({
-    path,
+  /** @param {keyof typeof ROUTES} purpose */
+  const route = (purpose, handle, { needsSettings = true } = {}) => ({
+    path: ROUTES[purpose],
     methods: ['GET'],
     requestBody: 'buffered',
     fetch: async (request) => {
       const { signal } = request
       let secret = ''
+      let readingSettings = needsSettings || purpose === 'settings'
+      // A later request failure supersedes a fallback warning. Emit only after cancellation checks.
+      let warning = ''
+      const noteFailure = (stage, code) => {
+        if (typeof stage !== 'string' || !Object.hasOwn(FAILURE_CODES, stage) || !FAILURE_CODES[stage].includes(code)) return
+        warning = `[memory-viewer] purpose=${purpose} stage=${stage} code=${code}`
+      }
       try {
         signal.throwIfAborted()
         const params = new URL(request.url).searchParams
         let settings = null
         let bank = ''
         if (needsSettings) {
-          settings = await readSettings()
+          settings = await readSettings(noteFailure)
+          readingSettings = false
           secret = settings.apiToken
           signal.throwIfAborted()
           bank = params.get('bank') || settings.bankId
@@ -743,18 +792,32 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
           settings,
           bank,
           signal,
+          noteFailure,
           setSecret: (value) => { secret = value },
-          get: (upstreamPath) => apiGet(settings, upstreamPath, signal),
+          get: (upstreamPath) => apiGet(settings, upstreamPath, { signal, purpose, noteFailure }),
         })
         signal.throwIfAborted()
         if (outcome.body === null || outcome.body === undefined) {
-          return jsonResponse(request, outcome.status === 200 ? 502 : outcome.status, { error: 'empty response from Hindsight' })
+          noteFailure('response', 'empty')
+          return await jsonResponse(request, outcome.status === 200 ? 502 : outcome.status, { error: 'empty response from Hindsight' })
         }
         return await jsonResponse(request, outcome.status, outcome.body)
       } catch (error) {
         if (signal.aborted) return cancelledResponse()
+        if (error instanceof ResponseShapeError) noteFailure('response', 'invalid_shape')
+        else if (readingSettings) noteFailure('settings', 'read')
+        else if (purpose === 'instructions') noteFailure('instructions', 'discovery')
+        else if (!(error instanceof RequestError)) noteFailure('request', 'unexpected')
         const status = error instanceof RequestError ? error.status : 502
-        return jsonResponse(request, status, { error: redact(error?.message ?? String(error), secret) })
+        return await jsonResponse(request, status, { error: redact(error?.message ?? String(error), secret) })
+      } finally {
+        if (warning && !signal.aborted) {
+          try {
+            console.warn(warning)
+          } catch {
+            // A broken stderr must not change the response.
+          }
+        }
       }
     },
   })
@@ -767,7 +830,7 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
   }
 
   return [
-    route(ROUTES.banks, ({ params, settings, get }) => {
+    route('banks', ({ params, settings, get }) => {
       const { limit, offset } = paging(params, 100)
       const query = new URLSearchParams({ limit: String(limit), offset: String(offset) })
       const q = params.get('q')
@@ -779,10 +842,10 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       }))
     }),
 
-    route(ROUTES.overview, async ({ bank, settings, get }) => {
+    route('overview', async ({ bank, settings, get }) => {
       const stats = await get(`${bankBase(bank)}/stats?refresh=false`)
       if (stats.status !== 200) return stats
-      if (typeof stats.body?.total_nodes !== 'number') throw new Error('invalid Hindsight response: missing total_nodes')
+      if (typeof stats.body?.total_nodes !== 'number') throw new ResponseShapeError('invalid Hindsight response: missing total_nodes')
       return {
         status: 200,
         body: {
@@ -793,7 +856,7 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       }
     }),
 
-    route(ROUTES.memories, ({ params, bank, get }) => {
+    route('memories', ({ params, bank, get }) => {
       const query = new URLSearchParams()
       for (const key of ['state', 'type', 'q', 'tags_match', 'consolidation_state', 'document_id']) {
         const value = params.get(key)
@@ -808,12 +871,12 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       return proxy(get, `${bankBase(bank)}/memories/list?${query}`, (body) => normalizeList(body, normalizeMemory))
     }),
 
-    route(ROUTES.memory, ({ params, bank, get }) => {
+    route('memory', ({ params, bank, get }) => {
       const id = requireId(params, 'id')
       return proxy(get, `${bankBase(bank)}/memories/${segment(id)}`, (body) => normalizeMemory(requireRecord(body)))
     }),
 
-    route(ROUTES.documents, ({ params, bank, get }) => {
+    route('documents', ({ params, bank, get }) => {
       const query = new URLSearchParams()
       for (const key of ['q', 'tags_match']) {
         const value = params.get(key)
@@ -831,7 +894,7 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       }))
     }),
 
-    route(ROUTES.document, ({ params, bank, get }) => {
+    route('document', ({ params, bank, get }) => {
       const id = requireId(params, 'id')
       return proxy(get, `${bankBase(bank)}/documents/${segment(id)}`, (body) => ({
         ...normalizeDocument(requireRecord(body)),
@@ -842,19 +905,19 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
       }))
     }),
 
-    route(ROUTES.chunks, ({ params, bank, get }) => {
+    route('chunks', ({ params, bank, get }) => {
       const id = requireId(params, 'id')
       const { limit, offset } = paging(params, 25)
       return get(`${bankBase(bank)}/documents/${segment(id)}/chunks?limit=${limit}&offset=${offset}`)
     }),
 
-    route(ROUTES.pages, ({ bank, get }) =>
+    route('pages', ({ bank, get }) =>
       proxy(get, `${bankBase(bank)}/pages/tree`, (body) => ({
         roots: requireArray(body.roots, 'roots').map((node) => normalizeNode(requireRecord(node))),
       })),
     ),
 
-    route(ROUTES.page, ({ params, bank, get }) => {
+    route('page', ({ params, bank, get }) => {
       const id = requireId(params, 'id')
       return proxy(get, `${bankBase(bank)}/pages/${segment(id)}`, (page) => ({
         id: requireRecord(page).id,
@@ -869,34 +932,37 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
 
     // Only a live session's directory is accepted, so the browser cannot probe
     // arbitrary paths; anything else falls back to the most recent session.
-    route(ROUTES.instructions, async ({ params, signal }) => {
-      const directories = listDirectories()
+    route('instructions', async ({ params, signal, noteFailure }) => {
+      const directories = listDirectories(noteFailure)
       const requested = params.get('cwd')
       const cwd = directories.some((entry) => entry.cwd === requested) ? requested : directories[0]?.cwd ?? null
-      return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal)) } }
+      return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal, noteFailure)) } }
     }, { needsSettings: false }),
 
     // What the settings page needs to draw its fields: the row's own values,
     // what each empty field falls back to, and where the token comes from.
-    route(ROUTES.settings, async ({ signal, setSecret }) => {
+    route('settings', async ({ signal, setSecret, noteFailure }) => {
       const row = readSettings.snapshotRow()
       const ref = readSettings.tokenRef(row.apiTokenEnv)
-      const [settings, owner] = await Promise.all([readSettings(row), describeOwner(ref)])
+      const [settings, owner] = await Promise.all([readSettings(noteFailure, row), describeOwner(ref, noteFailure)])
       setSecret(settings.apiToken)
       signal.throwIfAborted()
-      const described = await readSettings.describe(settings, row)
+      const described = await readSettings.describe(noteFailure, settings, row)
       return { status: 200, body: { ...described, ...owner } }
     }, { needsSettings: false }),
 
     // A read-only probe of the saved connection: one bank-list page.
-    route(ROUTES.check, async ({ settings, get }) => {
+    route('check', async ({ settings, get, noteFailure }) => {
       const outcome = await get('/v1/default/banks?limit=100&offset=0')
       const base = { apiUrl: settings.apiUrl, bankId: settings.bankId }
       if (outcome.status !== 200) {
         const code = outcome.status === 401 || outcome.status === 403 ? 'auth' : typeof outcome.body?.code === 'string' ? outcome.body.code : 'failed'
         return { status: 200, body: { ...base, ok: false, code, error: outcome.body?.error ?? `Hindsight answered ${outcome.status}` } }
       }
-      if (!Array.isArray(outcome.body.banks)) return { status: 200, body: { ...base, ok: false, code: 'failed', error: 'invalid Hindsight response: banks must be an array' } }
+      if (!Array.isArray(outcome.body.banks)) {
+        noteFailure('response', 'invalid_shape')
+        return { status: 200, body: { ...base, ok: false, code: 'failed', error: 'invalid Hindsight response: banks must be an array' } }
+      }
       const banks = outcome.body.banks.map((bank) => bank?.bank_id).filter((id) => typeof id === 'string' && id !== '')
       const total = typeof outcome.body.total === 'number' ? outcome.body.total : banks.length
       // Absence only proves something when the page held every bank.
@@ -918,11 +984,12 @@ export function apply(ctx, config) {
   if (typeof registry?.register !== 'function') {
     throw new Error('memory-viewer requires DSH connection.fetch.register')
   }
-  const getCredentials = () => {
+  const getCredentials = (noteFailure) => {
     try {
       const service = ctx.get?.('credentials')
       return typeof service?.resolve === 'function' ? service : undefined
     } catch {
+      noteFailure('credentials', 'lookup')
       return undefined
     }
   }
@@ -932,14 +999,15 @@ export function apply(ctx, config) {
   const namespace = ctx.fiber?.entry?.options?.id || 'memory-viewer'
 
   /** @param {string} ref */
-  const describeOwner = async (ref) => {
+  const describeOwner = async (ref, noteFailure) => {
     let token = { configured: false, writable: false, source: null }
-    const credentials = getCredentials()
+    const credentials = getCredentials(noteFailure)
     if (credentials !== undefined && typeof credentials.describe === 'function') {
       try {
         const info = await credentials.describe(ref)
         token = { configured: info?.configured === true, writable: info?.writable === true, source: typeof info?.source === 'string' ? info.source : null }
       } catch {
+        noteFailure('credentials', 'describe')
         // Reported as unconfigured and read-only; the page then offers no write.
       }
     }
@@ -952,7 +1020,7 @@ export function apply(ctx, config) {
   })
 
   // Each registration is an effect of the viewer's Cordis context.
-  for (const route of makeRoutes(readSettings, () => listSessionDirectories(ctx), describeOwner)) {
+  for (const route of makeRoutes(readSettings, (noteFailure) => listSessionDirectories(ctx, noteFailure), describeOwner)) {
     registry.register(route)
   }
 }

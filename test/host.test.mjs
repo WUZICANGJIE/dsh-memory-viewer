@@ -40,6 +40,127 @@ async function instructionFixture(t) {
   return { base, home, project, host }
 }
 
+test('upstream warnings use only fixed labels, including failed checks with HTTP 200', async t => {
+  const warn = t.mock.method(console, 'warn', () => { throw new Error('stderr unavailable') })
+  const host = mount({ apiTokenEnv: 'PRIVATE_REF' })
+  const detail = 'private text\nBearer test-secret'
+  globalThis.fetch = async () => json({ detail, code: 'untrusted-code' }, 403)
+  const check = await host.request('check')
+  assert.equal(check.status, 200)
+  assert.equal(check.body.code, 'auth')
+  assert.equal(check.body.error, 'private text\nBearer [redacted]')
+
+  globalThis.fetch = async () => json({ detail }, 503)
+  assert.equal((await host.request('document?id=private-id&bank=private-bank')).status, 503)
+  globalThis.fetch = async () => { throw Object.assign(new Error(detail), { code: 'private-code' }) }
+  const offline = await host.request('memories?q=private-query&tags=private-tag')
+  assert.equal(offline.status, 502)
+  assert.equal(offline.body.code, 'unreachable')
+  assert.equal((await mount({ apiToken: 'invalid\nsecret' }).request('banks')).body.code, 'token')
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=check stage=upstream code=auth'],
+    ['[memory-viewer] purpose=document stage=upstream code=http'],
+    ['[memory-viewer] purpose=memories stage=upstream code=unreachable'],
+    ['[memory-viewer] purpose=banks stage=credentials code=token'],
+  ])
+})
+
+test('settings read warnings omit thrown messages and keep the original error response', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const host = mount({ apiUrl: { get() { throw new Error('private URL\nprivate path') } } })
+  for (const route of ['settings', 'overview']) {
+    const response = await host.request(route)
+    assert.equal(response.status, 502)
+    assert.deepEqual(response.body, { error: 'private URL\nprivate path' })
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=settings stage=settings code=read'],
+    ['[memory-viewer] purpose=overview stage=settings code=read'],
+  ])
+})
+
+test('settings warnings distinguish provider failures from an absent credential or config', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const credentials = { resolve: () => undefined, describe: () => ({ configured: false }) }
+  const host = mount({ apiToken: '', apiTokenEnv: 'PRIVATE_REF' }, { credentials })
+  assert.equal((await host.request('settings')).body.effective.sources.apiToken, 'none')
+  globalThis.fetch = async () => json({ banks: [] })
+  assert.equal((await host.request('check')).body.bankFound, false)
+  assert.equal(warn.mock.callCount(), 0)
+
+  const fail = () => { throw new Error('private provider data') }
+  credentials.describe = fail
+  assert.equal((await host.request('settings')).body.token.writable, false)
+  credentials.resolve = fail
+  assert.equal((await host.request('banks')).status, 200)
+  globalThis.fetch = async () => json({ detail: 'private' }, 401)
+  assert.equal((await host.request('check')).body.code, 'auth')
+  const unavailable = mount({}, { get credentials() { return fail() } })
+  assert.equal((await unavailable.request('settings')).body.credentials, false)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=settings stage=credentials code=describe'],
+    ['[memory-viewer] purpose=banks stage=credentials code=resolve'],
+    ['[memory-viewer] purpose=check stage=upstream code=auth'],
+    ['[memory-viewer] purpose=settings stage=credentials code=lookup'],
+  ])
+})
+
+test('config warnings are emitted once per failed read, not on cache hits', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  await writeFile(process.env.HINDSIGHT_CONFIG, '{"apiToken":"private-token"')
+  const host = mount()
+  for (let i = 0; i < 2; i++) assert.equal((await host.request('settings')).body.configFile.found, false)
+  await writeFile(process.env.HINDSIGHT_CONFIG, '["private"]')
+  assert.equal((await mount().request('settings')).body.configFile.found, false)
+  process.env.HINDSIGHT_CONFIG = join(process.env.HINDSIGHT_CONFIG, '..')
+  assert.equal((await mount().request('settings')).body.configFile.found, false)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=settings stage=config code=invalid'],
+    ['[memory-viewer] purpose=settings stage=config code=invalid'],
+    ['[memory-viewer] purpose=settings stage=config code=read'],
+  ])
+})
+
+test('instruction warnings distinguish unavailable services from failed session and file reads', async t => {
+  const { project, host } = await instructionFixture(t)
+  const warn = t.mock.method(console, 'warn', () => {})
+  assert.deepEqual((await mount().request('instructions')).body.files, [])
+  assert.deepEqual((await host.request('instructions')).body.files, [])
+  assert.equal(warn.mock.callCount(), 0)
+
+  const fail = () => { throw new Error('private session and path') }
+  const unavailable = mount({}, { sessions: { list: fail } })
+  assert.deepEqual((await unavailable.request('instructions')).body.directories, [])
+  const fallback = mount({}, {
+    sessions: { list: () => [{ header: { cwd: project } }] },
+    workingDirectory: { get: fail },
+  })
+  assert.equal((await fallback.request('instructions')).body.cwd, project)
+  await writeFile(join(project, 'AGENTS.md'), 'private instructions')
+  const spy = t.mock.method(fs.promises, 'open', fail)
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+  assert.deepEqual((await host.request('instructions')).body.files, [])
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=instructions stage=instructions code=sessions'],
+    ['[memory-viewer] purpose=instructions stage=instructions code=directory'],
+    ['[memory-viewer] purpose=instructions stage=instructions code=read'],
+  ])
+})
+
+test('a retired memory and unmodified responses are silent, unlike other upstream 404s', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
+  const host = mount()
+  globalThis.fetch = async () => json({ detail: 'missing' }, 404)
+  assert.equal((await host.request('memory?id=retired')).status, 404)
+  assert.equal((await host.request('banks')).status, 404)
+  globalThis.fetch = async () => new Response(null, { status: 304 })
+  assert.equal((await host.request('memory?id=unchanged')).status, 304)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=banks stage=upstream code=http'],
+  ])
+})
+
 test('a missing memory id is refused before the upstream request', async t => {
   const upstream = t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected upstream request'))
   assert.equal((await mount().request('memory')).status, 400)
@@ -139,7 +260,8 @@ test('owner reads preserve memory text, document metadata and chunk pages', asyn
   assert.deepEqual(chunks.body, page)
 })
 
-test('malformed successful upstream responses are errors, never empty banks', async () => {
+test('malformed upstream responses produce one warning each, never empty banks', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
   const host = mount()
   for (const payload of ['<html>proxy error</html>', '', 'null', '[]', '{}']) {
     for (const route of ['banks', 'overview', 'memories', 'memory?id=x', 'documents', 'document?id=x', 'pages', 'page?id=x']) {
@@ -147,8 +269,18 @@ test('malformed successful upstream responses are errors, never empty banks', as
       const result = await host.request(route)
       assert.equal(result.status, 502, `${route}: ${payload}`)
       assert.equal(typeof result.body.error, 'string')
+      const code = payload.startsWith('<') ? 'invalid_json' : payload === '{}' ? 'invalid_shape' : 'invalid_object'
+      assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+        [`[memory-viewer] purpose=${route.split('?')[0]} stage=response code=${code}`],
+      ])
+      warn.mock.resetCalls()
     }
   }
+  globalThis.fetch = async () => json({ banks: 'private body' })
+  assert.equal((await host.request('check')).body.ok, false)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=check stage=response code=invalid_shape'],
+  ])
   globalThis.fetch = async () => json({ items: [null], total: 1 })
   assert.equal((await host.request('memories')).status, 502)
   globalThis.fetch = async () => json({ detail: 'missing item' }, 404)
@@ -160,6 +292,7 @@ test('malformed successful upstream responses are errors, never empty banks', as
 })
 
 test('aborting the Fetch request cancels upstream and clears its timeout', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
   const timers = t.mock.method(globalThis, 'setTimeout')
   const cleared = t.mock.method(globalThis, 'clearTimeout')
   let started
@@ -177,6 +310,7 @@ test('aborting the Fetch request cancels upstream and clears its timeout', async
   const result = await pending
   assert.equal(result.status, 499)
   assert.equal(result.body, null)
+  assert.equal(warn.mock.callCount(), 0)
   assert.equal(signal.aborted, true)
   assert.equal(getEventListeners(signal, 'abort').length, 0)
   const deadline = timers.mock.calls.find(call => call.arguments[1] === 20000)
@@ -186,6 +320,7 @@ test('aborting the Fetch request cancels upstream and clears its timeout', async
 
 test('a disconnected instruction request aborts the current file and skips later files', async t => {
   const { project, host } = await instructionFixture(t)
+  const warn = t.mock.method(console, 'warn', () => {})
   const first = join(project, 'AGENTS.md')
   await writeFile(first, '# Agents')
   await writeFile(join(project, 'CLAUDE.md'), '# Claude')
@@ -209,6 +344,7 @@ test('a disconnected instruction request aborts the current file and skips later
   const result = await pending
   assert.equal(stream.errored?.name, 'AbortError')
   assert.equal(stream.closed, true)
+  assert.equal(warn.mock.callCount(), 0)
   assert.deepEqual(opened, [first])
   assert.equal(result.status, 499)
   assert.equal(result.body, null)
@@ -230,6 +366,7 @@ test('gzip round trips and respects explicit q=0', async () => {
 })
 
 test('hung upstream requests time out and return a readable gateway error', async t => {
+  const warn = t.mock.method(console, 'warn', () => {})
   t.mock.timers.enable({ apis: ['setTimeout'] })
   let started
   const ready = new Promise(resolve => { started = resolve })
@@ -244,6 +381,7 @@ test('hung upstream requests time out and return a readable gateway error', asyn
   const response = await pending
   assert.equal(response.status, 502)
   assert.match((await response.json()).error, /20000 ms/)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [['[memory-viewer] purpose=memories stage=upstream code=timeout']])
   assert.equal(getEventListeners(request.signal, 'abort').length, 0)
 })
 
@@ -322,6 +460,7 @@ test('unreadable instruction candidates are skipped without losing readable file
 
 test('looping instruction symlinks are skipped but root-marker failures remain errors', async t => {
   const { project, host } = await instructionFixture(t)
+  const warn = t.mock.method(console, 'warn', () => {})
   try {
     await symlink('AGENTS.md', join(project, 'AGENTS.md'))
   } catch (error) {
@@ -338,6 +477,10 @@ test('looping instruction symlinks are skipped but root-marker failures remain e
   const brokenRoot = await host.request('instructions')
   assert.equal(brokenRoot.status, 502)
   assert.match(brokenRoot.body.error, /ELOOP/)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=instructions stage=instructions code=stat'],
+    ['[memory-viewer] purpose=instructions stage=instructions code=discovery'],
+  ])
 })
 
 test('instruction homes use whitespace defaults and expand supported tilde prefixes', async t => {

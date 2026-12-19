@@ -362,6 +362,7 @@ test('gzip round trips and respects explicit q=0', async () => {
     assert.equal(result.headers['cache-control'], 'no-store')
     assert.equal(result.headers['x-content-type-options'], 'nosniff')
     assert.equal(result.body.originalText, originalText)
+    if (!compressed) assert.equal(Number(result.headers['content-length']), Buffer.byteLength(JSON.stringify(result.body)))
   }
 })
 

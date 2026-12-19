@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import type { Translate } from './host.js'
-import type { Handoff, Bank, Stats, InstructionSet, Memory, Document, Page } from './models.js'
+import type { Translate, MenuItem } from './host.js'
+import type { Handoff, Stats, InstructionSet, Memory, Document, Page } from './models.js'
 export interface TabProps {
   header: ReactNode
   bank: string | null
@@ -26,7 +26,7 @@ export interface HeaderInstructionsSummary {
 }
 export interface HeaderProps {
   bank: string | null
-  banks: Bank[] | null
+  bankItems: MenuItem[]
   stats: Stats | null
   bankInfo: { lastWriteAt?: string | null }
   loaded: boolean

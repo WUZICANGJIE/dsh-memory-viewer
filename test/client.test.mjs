@@ -31,7 +31,7 @@ const primitives = new Proxy({
 
 async function mount({
   savedBank, seenDefault, defaultBank = 'B', bankCount = 2, banksDown = false,
-  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [],
+  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [], createElement = h,
 } = {}) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
   globalThis.window = dom.window
@@ -67,7 +67,7 @@ async function mount({
     return { ok: true, status: 200, json: async () => body }
   }
   dom.window.__ModuleLoader__ = { load: definition => { plugin = definition.factory(name => {
-    if (name === 'react') return React
+    if (name === 'react') return createElement === h ? React : { ...React, createElement }
     assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives')
     return resolvePrimitives()
   }) } }
@@ -167,6 +167,21 @@ test('the configured default bank wins over the first returned bank', async () =
   const viewer = await mount()
   assert.equal(viewer.last('memories').searchParams.get('bank'), 'B')
   assert.equal(window.localStorage.getItem('dsh-memory-viewer.bank'), 'B')
+})
+
+test('tab headers share one bank menu per response and refresh replaces it', async () => {
+  const menus = new Set()
+  const viewer = await mount({ createElement(type, props, ...children) {
+    if (props?.items?.[0]?.id === 'A') menus.add(props.items)
+    return h(type, props, ...children)
+  } })
+  await viewer.click('Documents')
+  await viewer.click('Pages')
+  await viewer.click('A (60)')
+  assert.equal(viewer.last('pages').searchParams.get('bank'), 'A')
+  assert.equal(menus.size, 1)
+  await viewer.click('Refresh')
+  assert.equal(menus.size, 2)
 })
 
 test('a saved bank beyond page one remains selected after all banks load', async () => {
@@ -342,6 +357,25 @@ test('closing a loading detail releases the refresh indicator', async t => {
   assert.equal(viewer.button('Refresh').disabled, false)
 })
 
+test('selecting a page only creates the newly selected row in the unpaged tree', async () => {
+  const pageRoots = Array.from({ length: 10 }, (_, i) => ({ ...PAGE, id: `p${i}`, kind: 'page', children: [] }))
+  let created = 0
+  const viewer = await mount({ pageRoots, createElement(type, props, ...children) {
+    if (props?.node && pageRoots.includes(props.node)) created++
+    return h(type, props, ...children)
+  } })
+  await viewer.click('Pages')
+  assert.equal(created, pageRoots.length)
+  const rows = [...viewer.active().querySelectorAll('.hv-row')]
+  for (const index of [0, 9]) {
+    created = 0
+    await act(async () => rows[index].click())
+    assert.equal(viewer.last('page').searchParams.get('id'), `p${index}`)
+    assert.deepEqual(rows.map(row => row.hasAttribute('aria-current')), rows.map((_, i) => i === index))
+    assert.ok(created <= 1, `created ${created} rows on selection`)
+  }
+})
+
 test('filtering memories reuses the rows of a hidden page tree', async () => {
   let idReads = 0
   const node = { ...PAGE, kind: 'page', children: [], get id() { idReads++; return PAGE.id } }
@@ -389,6 +423,32 @@ test('the instructions tab works while Hindsight is unreachable', async () => {
   assert.equal(pane.querySelectorAll('.hv-row').length, 3)
   assert.equal(pane.querySelector('[role="alert"]'), null, 'Hindsight errors stay on the bank tabs')
 })
+
+for (const label of ['Next', 'Documents']) {
+  test(`typing after ${label} leaves current rows untouched until results arrive`, async () => {
+    let rows = 0
+    let lists = 0
+    const viewer = await mount({ createElement(type, props, ...children) {
+      if (props?.item && props?.onOpen) rows++
+      if (props?.className === 'hv-rows' || props?.className === 'hv-pager') lists++
+      return h(type, props, ...children)
+    } })
+    rows = lists = 0
+    await viewer.click(label)
+    assert.ok(rows > 0 && lists > 0)
+    const input = viewer.active().querySelector('input[type="search"]')
+    rows = lists = 0
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'a')
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    assert.equal(input.value, 'a')
+    assert.equal(rows, 0)
+    assert.equal(lists, 0)
+    await viewer.row()
+    assert.equal(viewer.active().querySelector('.hv-row').getAttribute('aria-current'), 'true')
+  })
+}
 
 test('routine browsing and search typing skip hidden tabs, header, and open details', async () => {
   let segmentedTabsRenders = 0

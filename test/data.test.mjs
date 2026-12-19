@@ -65,6 +65,24 @@ test('a shrinking total recovers to the last valid page, including an empty bank
   assert.equal(hook.value[0], 0)
 })
 
+test('an initial request renders loading once and returning to a pending list still refetches', async () => {
+  const calls = deferredFetch()
+  const hook = mountHook(({ q }) => hooks.useApi(ROUTES.memories, { q }), { q: 'A' })
+  await hook.render()
+  assert.equal(hook.value.loading, true)
+  assert.equal(hook.renders.length, 1)
+  await act(async () => calls[0].resolve({ items: ['first'] }))
+  await hook.render({ q: 'B' })
+  await hook.render({ q: 'A' })
+  assert.equal(calls[1].signal.aborted, true)
+  assert.equal(calls.length, 3)
+  assert.equal(hook.value.loading, true)
+  assert.deepEqual(hook.value.data.items, ['first'])
+  await act(async () => calls[2].resolve({ items: ['fresh'] }))
+  assert.deepEqual(hook.value.data.items, ['fresh'])
+  assert.equal(hook.value.loading, false)
+})
+
 test('obsolete responses and unmounted components cannot populate the cache', async () => {
   const calls = deferredFetch()
   const cache = createDetailCache()

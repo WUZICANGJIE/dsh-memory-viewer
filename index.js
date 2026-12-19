@@ -686,18 +686,20 @@ async function jsonResponse(request, status, body) {
     vary: 'accept-encoding',
   }
   if (status === 304) return new Response(null, { status, headers })
-  let bytes = Buffer.from(JSON.stringify(body ?? null))
-  if (bytes.length >= COMPRESS_MIN_BYTES && acceptsGzipEncoding(request.headers.get('accept-encoding') ?? '')) {
+  const json = JSON.stringify(body ?? null)
+  const length = Buffer.byteLength(json)
+  let compressed = null
+  if (length >= COMPRESS_MIN_BYTES && acceptsGzipEncoding(request.headers.get('accept-encoding') ?? '')) {
     try {
-      bytes = await gzipAsync(bytes, { level: 5 })
+      compressed = await gzipAsync(json, { level: 5 })
       headers['content-encoding'] = 'gzip'
     } catch {
-      // Serve the original bytes if compression fails.
+      // Serve the original JSON if compression fails.
     }
     if (request.signal.aborted) return cancelledResponse()
   }
-  headers['content-length'] = String(bytes.length)
-  return new Response(bytes, { status, headers })
+  headers['content-length'] = String(compressed?.length ?? length)
+  return new Response(compressed ?? json, { status, headers })
 }
 
 /** A 4xx raised while reading the request; becomes its status and message. */

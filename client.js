@@ -193,7 +193,7 @@
         if (!active || cache?.has(key)) return;
         if (state.key === key && !state.loading) return;
         const controller = new AbortController();
-        setState((previous) => ({ ...previous, error: null, status: null, loading: true }));
+        setState((previous) => previous.key === null || previous.loading ? previous : { ...previous, error: null, status: null, loading: true });
         api(path, paramsRef.current, controller.signal).then((data) => {
           if (controller.signal.aborted) return;
           cache?.set(key, data);
@@ -1886,40 +1886,43 @@ ${description}`)) onConfirm();
         if (text === null) return null;
         return h("section", { className: "hv-card" }, h("h3", { className: "hv-cardTitle" }, title), h("pre", { className: "hv-code" }, text));
       }
-      function Pager({ total, offset, count, onOffset, disabled, t }) {
-        if (typeof total !== "number" || total <= PAGE_SIZE && offset === 0) return null;
-        const from = count === 0 ? 0 : offset + 1;
-        const to = offset + count;
-        return h(
-          "nav",
-          { className: "hv-pager" },
-          h(
-            P.Button,
-            {
-              variant: "ghost",
-              size: "sm",
-              disabled: disabled || offset <= 0,
-              onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
-              title: t("page.prev"),
-              "aria-label": t("page.prev")
-            },
-            h(Glyph, { name: "prev" })
-          ),
-          h("span", { "aria-live": "polite" }, t("page.range", { from: formatCount(from), to: formatCount(to), total: formatCount(total) })),
-          h(
-            P.Button,
-            {
-              variant: "ghost",
-              size: "sm",
-              disabled: disabled || offset + count >= total,
-              onClick: () => onOffset(offset + PAGE_SIZE),
-              title: t("page.next"),
-              "aria-label": t("page.next")
-            },
-            h(Glyph, { name: "next" })
-          )
-        );
-      }
+      const Pager = memo(
+        /** @param {{total: number, offset: number, count: number, onOffset: (offset: number) => void, disabled: boolean, t: Translate}} props */
+        function Pager2({ total, offset, count, onOffset, disabled, t }) {
+          if (typeof total !== "number" || total <= PAGE_SIZE && offset === 0) return null;
+          const from = count === 0 ? 0 : offset + 1;
+          const to = offset + count;
+          return h(
+            "nav",
+            { className: "hv-pager" },
+            h(
+              P.Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                disabled: disabled || offset <= 0,
+                onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
+                title: t("page.prev"),
+                "aria-label": t("page.prev")
+              },
+              h(Glyph, { name: "prev" })
+            ),
+            h("span", { "aria-live": "polite" }, t("page.range", { from: formatCount(from), to: formatCount(to), total: formatCount(total) })),
+            h(
+              P.Button,
+              {
+                variant: "ghost",
+                size: "sm",
+                disabled: disabled || offset + count >= total,
+                onClick: () => onOffset(offset + PAGE_SIZE),
+                title: t("page.next"),
+                "aria-label": t("page.next")
+              },
+              h(Glyph, { name: "next" })
+            )
+          );
+        }
+      );
       function Failure({ message, onRetry, onSettings, t }) {
         return h(
           "div",
@@ -1954,12 +1957,13 @@ ${description}`)) onConfirm();
         );
       }
       function ListBody({ request, hasRows, empty, onRetry, pager, children, t }) {
+        const rows = useMemo(() => hasRows ? h("div", { className: "hv-rows" }, children) : null, [hasRows, children]);
         return h(
           "div",
           { className: request.loading && hasRows ? "hv-busy" : void 0, "aria-busy": request.loading ? "true" : "false" },
           request.error === null ? null : h(Failure, { message: request.error, onRetry, t }),
           request.loading === false && request.error === null && hasRows === false ? empty : null,
-          hasRows ? h("div", { className: "hv-rows" }, children) : null,
+          rows,
           pager
         );
       }
@@ -2173,6 +2177,10 @@ ${description}`)) onConfirm();
           [openDocument, t]
         );
         const items = Array.isArray(list.data?.items) ? list.data.items : [];
+        const rowElements = useMemo(
+          () => items.map((item) => h(MemoryRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
+          [items, selectedId, t]
+        );
         const total = typeof list.data?.total === "number" ? list.data.total : 0;
         return h(
           SplitPage,
@@ -2241,7 +2249,7 @@ ${description}`)) onConfirm();
               pager: h(Pager, { total, offset, count: items.length, onOffset: goTo, disabled: list.loading, t }),
               t
             },
-            items.map((item) => h(MemoryRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t }))
+            rowElements
           )
         );
       }
@@ -2364,6 +2372,10 @@ ${description}`)) onConfirm();
           [onViewMemories, t]
         );
         const items = Array.isArray(list.data?.items) ? list.data.items : [];
+        const rowElements = useMemo(
+          () => items.map((item) => h(DocumentRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
+          [items, selectedId, t]
+        );
         const total = typeof list.data?.total === "number" ? list.data.total : 0;
         return h(
           SplitPage,
@@ -2398,7 +2410,7 @@ ${description}`)) onConfirm();
               pager: h(Pager, { total, offset, count: items.length, onOffset: goTo, disabled: list.loading, t }),
               t
             },
-            items.map((item) => h(DocumentRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t }))
+            rowElements
           )
         );
       }
@@ -2489,10 +2501,15 @@ ${description}`)) onConfirm();
         const tree = useApi(ROUTES.pages, { bank }, { reload: `${reload}.${retry}`, active });
         useBusyStatus(ROUTES.pages, active, tree.loading, onBusy);
         const roots = tree.data?.roots;
-        const rows = useMemo(() => Array.isArray(roots) ? flattenTree(roots, 0, []) : [], [roots]);
+        const rows = useMemo(() => {
+          if (!Array.isArray(roots)) return [];
+          return flattenTree(roots, 0, []).map(
+            ({ node, depth }) => h(PageRow, { key: node.id, node, depth, selected: false, onOpen: setSelectedId, t })
+          );
+        }, [roots, t]);
         const rowElements = useMemo(
-          () => rows.map(({ node, depth }) => h(PageRow, { key: node.id, node, depth, selected: selectedId === node.id, onOpen: setSelectedId, t })),
-          [rows, selectedId, t]
+          () => rows.map((row) => selectedId === row.props.node.id ? h(PageRow, { ...row.props, key: row.key, selected: true }) : row),
+          [rows, selectedId]
         );
         const retryTree = useCallback(() => setRetry((value) => value + 1), []);
         const close = useCallback(() => setSelectedId(null), []);
@@ -2712,7 +2729,7 @@ ${description}`)) onConfirm();
       }
       const PageHeader = memo(
         /** @param {import('./types/ui.js').HeaderProps} props */
-        function PageHeader2({ bank, banks, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
           const tabListId = React.useId();
           const tabItems = useMemo(() => {
             const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
@@ -2721,9 +2738,9 @@ ${description}`)) onConfirm();
               [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)]
             );
           }, [tabListId, panelPrefix, t]);
-          const bankItems = useMemo(
-            () => banks !== null && banks.length > 0 ? banks.map((entry) => ({ id: entry.bank_id, label: `${entry.bank_id} (${formatCount(entry.fact_count)})`, short: entry.bank_id })) : bank === null ? [] : [{ id: bank, label: bank }],
-            [banks, bank]
+          const menuItems = useMemo(
+            () => bankItems.length === 0 && bank !== null ? [{ id: bank, label: bank }] : bankItems,
+            [bankItems, bank]
           );
           const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt;
           const bankTab = BANK_TABS.has(tab);
@@ -2771,7 +2788,7 @@ ${description}`)) onConfirm();
               h(
                 "div",
                 { className: "hv-toolbar" },
-                bankTab ? h(Dropdown, { label: t("label.bank"), value: bank ?? "", items: bankItems, onChange: onBank, disabled: banks === null || banks.length === 0 }) : h(Dropdown, {
+                bankTab ? h(Dropdown, { label: t("label.bank"), value: bank ?? "", items: menuItems, onChange: onBank, disabled: bankItems.length === 0 }) : h(Dropdown, {
                   label: t("label.directory"),
                   value: instructions?.cwd ?? "",
                   items: directoryItems,
@@ -2859,6 +2876,10 @@ ${description}`)) onConfirm();
           },
           [tab]
         );
+        const currentBankEntry = useMemo(
+          () => bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null,
+          [banks, bank]
+        );
         useEffect(() => {
           if (banks === null) return;
           const preferred = banksRequest.data?.defaultBank;
@@ -2872,11 +2893,11 @@ ${description}`)) onConfirm();
               }
             }
           }
-          if (bank !== null && banks.some((entry) => entry.bank_id === bank)) return;
+          if (currentBankEntry !== null) return;
           const next = banks.find((entry) => entry.bank_id === preferred)?.bank_id ?? banks[0]?.bank_id ?? null;
           if (next === bank) return;
           chooseBank(next);
-        }, [banks, bank, banksRequest.data?.defaultBank, chooseBank]);
+        }, [banks, bank, currentBankEntry, banksRequest.data?.defaultBank, chooseBank]);
         const refresh = useCallback(() => {
           cache.clear();
           setReload((value) => value + 1);
@@ -2896,10 +2917,6 @@ ${description}`)) onConfirm();
           [showTab, bank]
         );
         const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null;
-        const currentBankEntry = useMemo(
-          () => bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null,
-          [banks, bank]
-        );
         const bankKnown = bank !== null && (banks === null || currentBankEntry !== null);
         const bankInfo = useMemo(() => ({ lastWriteAt: currentBankEntry?.last_write_at }), [currentBankEntry?.last_write_at]);
         const loaded = banksRequest.data !== null || banksRequest.error !== null;
@@ -2926,11 +2943,15 @@ ${description}`)) onConfirm();
             loadedBytes
           };
         }, [instructions.data]);
+        const bankItems = useMemo(
+          () => (banks ?? []).map(({ bank_id, fact_count }) => ({ id: bank_id, label: `${bank_id} (${formatCount(fact_count)})`, short: bank_id })),
+          [banks]
+        );
         const header = useMemo(
           () => h(PageHeader, {
             panelPrefix,
             bank,
-            banks,
+            bankItems,
             stats: overviewData?.stats ?? null,
             bankInfo,
             loaded,
@@ -2945,7 +2966,7 @@ ${description}`)) onConfirm();
             onDirectory: setDirectory,
             t
           }),
-          [panelPrefix, bank, banks, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
+          [panelPrefix, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
         );
         const renderTab = (id) => {
           const shared = { header, bank, t, reload, cache, active: tab === id, onBusy };

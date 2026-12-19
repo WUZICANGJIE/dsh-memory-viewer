@@ -198,7 +198,10 @@ export function createDataHooks(React) {
       // Tab visibility alone must not refetch a settled request.
       if (state.key === key && !state.loading) return
       const controller = new AbortController()
-      setState((previous) => ({ ...previous, error: null, status: null, loading: true }))
+      // A missing key already reports loading. Only invalidate a settled result (including A → B → A).
+      setState((previous) => previous.key === null || previous.loading
+        ? previous
+        : { ...previous, error: null, status: null, loading: true })
       api(path, paramsRef.current, controller.signal).then((data) => {
         if (controller.signal.aborted) return
         cache?.set(key, data)

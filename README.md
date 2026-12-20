@@ -14,4 +14,4 @@ For failures, look for `[memory-viewer]` in DSH host stderr. Each warning contai
 
 Development: Node.js 22+, `npm ci`, `npm test`. Run `npm run build` after changing the frontend.
 
-Entirely vibe-coded: the code was written by AI and has not been fully security-audited. [MIT](LICENSE).
+Entirely vibe-coded: the code was written by AI and has not been fully security-audited. Licensed under [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) starting with 0.2.0.

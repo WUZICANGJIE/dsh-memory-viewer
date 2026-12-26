@@ -94,7 +94,7 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   })
   await act(async () => { extension.apply(ctx) })
   await render()
-  return { slots, requests, writes, visits, bundle, plugin, pluginManager, render, changed: () => changed(),
+  return { slots, requests, writes, visits, bundle, plugin, pluginManager, items, render, changed: () => changed(),
     reconnect: next => { generation = next; reconnect() } }
 }
 
@@ -140,6 +140,23 @@ test('hero badge follows the session workspace ID, not the title, without decora
   await render()
   assert.ok(!badge())
 })
+test('hero refreshes policy when the same workspace changes its main directory', async () => {
+  let enabled = true
+  const policy = { ok: true, json: async () => ({ workspaces: [{ workspaceId: 'A', enabled }] }) }
+  const { render, items, requests } = await mount({ policy })
+  items[0] = { ...items[0], path: '/allowed' }
+  await render({ draft: 'A' })
+  assert.equal(badge()?.dataset.enabled, 'true')
+  items[0] = { ...items[0], title: 'renamed' }
+  await render({ draft: 'A' })
+  assert.equal(requests.length, 1)
+  enabled = false
+  items[0] = { ...items[0], path: '/excluded' }
+  await render({ draft: 'A' })
+  assert.equal(badge()?.dataset.enabled, 'false')
+  assert.equal(requests.length, 2)
+})
+
 test('restart-required survives the manager event and distinguishes persisted from live state', async () => {
   const { render, pluginManager, bundle, changed } = await mount()
   await render({ draft: 'A' })

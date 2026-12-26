@@ -147,14 +147,18 @@ export function createQuickControls(React, resolve, Switch, Icon) {
       const marker = React.useRef(/** @type {HTMLSpanElement | null} */ (null))
       const [badge, setBadge] = React.useState(/** @type {HTMLElement | null} */ (null))
       // Same owning-session lookup as ConversationContent, scoped to this slot, not the window.
-      const workspaceId = useWorkspaces(snapshot => snapshot.items.find(item => item.sessionIds.includes(sessionId))?.workspaceId)
+      const workspace = useWorkspaces(snapshot => snapshot.items.find(item => item.sessionIds.includes(sessionId)))
+      const workspaceId = workspace?.workspaceId
       const visible = !!state && !!workspaceId
       React.useLayoutEffect(() => {
         const node = visible ? attachBadge(marker.current) : null
         setBadge(node)
         return () => node?.remove()
       }, [visible])
-      const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload: workspaceId })
+      // The projected main directory can change without a new workspace ID.
+      // Use it only for invalidation; policy requests carry no client paths.
+      const reload = JSON.stringify([workspaceId, workspace?.path])
+      const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload })
       const rows = result.current && !result.loading ? result.data?.workspaces : null
       let status = state?.status ?? 'unknown'
       if (status === 'active') {

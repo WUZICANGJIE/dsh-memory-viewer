@@ -32,9 +32,9 @@ test('workspace policy is an exact viewer GET, empty without a workspace registr
 const base = join(tmpdir(), 'synthetic-workspaces')
 const workspace = (id, path = join(base, id)) => ({ id, path, title: 'Private name', sessionIds: ['s1'] })
 
-function mount(t, list) {
+function mount(t, list, environments) {
   const host = fetchHost()
-  const get = t.mock.fn(name => name === 'workspaceRegistry' ? { list } : undefined)
+  const get = t.mock.fn(name => name === 'workspaceRegistry' ? { list, environments } : undefined)
   t.after(() => assert.ok(get.mock.calls.every(call => call.arguments[0] === 'workspaceRegistry')))
   apply({ ...host.ctx, get }, { bankId: 'viewer-bank', apiToken: 'viewer-secret' })
   return host
@@ -51,6 +51,34 @@ test('only current registry IDs are returned; an unreadable config leaves admiss
   assert.deepEqual((await host.request('workspace-policy')).body, {
     workspaces: [{ workspaceId: 'w-2', enabled: null }],
   })
+})
+
+test('DSH 0.4 follows the default environment main directory, never a stale workspace path', async t => {
+  const allowed = join(base, 'allowed')
+  const excluded = join(base, 'excluded')
+  await writeFile(t.policyFile, JSON.stringify({ paths: { [excluded]: { disabled: true } }, resolveWorktrees: false }))
+  const rows = [
+    { id: 'one', defaultEnvironmentId: 'env1' },
+    { id: 'two', defaultEnvironmentId: 'env2', path: allowed },
+    { id: 'gone', defaultEnvironmentId: 'deleted', path: allowed },
+  ]
+  const environments = {
+    paths: new Map([['env1', allowed], ['env2', excluded]]),
+    mainDirectory(id) {
+      if (!this.paths.has(id)) throw new Error('unknown environment')
+      return this.paths.get(id)
+    },
+  }
+  const host = mount(t, () => rows, environments)
+  const read = async () => (await host.request('workspace-policy')).body.workspaces
+  const expected = [
+    { workspaceId: 'one', enabled: true },
+    { workspaceId: 'two', enabled: false },
+    { workspaceId: 'gone', enabled: null },
+  ]
+  assert.deepEqual(await read(), expected)
+  environments.paths.set('env1', excluded)
+  assert.deepEqual(await read(), [{ workspaceId: 'one', enabled: false }, ...expected.slice(1)])
 })
 
 test('a failed registry never leaks raw errors to the response or warning', async t => {

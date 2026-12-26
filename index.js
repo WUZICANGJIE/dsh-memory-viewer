@@ -768,7 +768,12 @@ async function listWorkspacePolicy(ctx, readFileConfig, noteFailure) {
       const workspaceId = row?.id
       if (typeof workspaceId !== 'string' || !workspaceId.trim() || /[\/\\\0]/.test(workspaceId)) return null
       try {
-        return { workspaceId, enabled: await workspaceEnabled(config, row.path) }
+        // DSH 0.4 stores the main directory on the environment. A failed
+        // lookup is unknown, not permission to reuse a legacy path.
+        const path = typeof registry.environments?.mainDirectory === 'function'
+          ? registry.environments.mainDirectory(row.defaultEnvironmentId)
+          : row.path
+        return { workspaceId, enabled: await workspaceEnabled(config, path) }
       } catch {
         return { workspaceId, enabled: null }
       }

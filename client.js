@@ -1800,14 +1800,16 @@ ${description}`)) onConfirm();
           /** @type {HTMLElement | null} */
           null
         );
-        const workspaceId = useWorkspaces((snapshot) => snapshot.items.find((item) => item.sessionIds.includes(sessionId))?.workspaceId);
+        const workspace = useWorkspaces((snapshot) => snapshot.items.find((item) => item.sessionIds.includes(sessionId)));
+        const workspaceId = workspace?.workspaceId;
         const visible = !!state && !!workspaceId;
         React.useLayoutEffect(() => {
           const node = visible ? attachBadge(marker.current) : null;
           setBadge(node);
           return () => node?.remove();
         }, [visible]);
-        const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload: workspaceId });
+        const reload = JSON.stringify([workspaceId, workspace?.path]);
+        const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload });
         const rows = result.current && !result.loading ? result.data?.workspaces : null;
         let status = state?.status ?? "unknown";
         if (status === "active") {

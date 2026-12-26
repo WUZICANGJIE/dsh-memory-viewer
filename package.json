@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-viewer",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "description": "Browse Hindsight memories, documents, pages and agent instructions, and toggle the Hindsight integration.",
   "exports": {

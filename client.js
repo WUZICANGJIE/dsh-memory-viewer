@@ -1330,10 +1330,7 @@ ${description}`)) onConfirm();
 
   // src/client/styles.css
   var styles_default = `
-/* Leave the host's absolute Unpin target clear. */
-.hv-quickSwitch{display:inline-flex;align-items:center;margin-right:32px}
 .hv-workspaceMemory{display:inline-flex;position:relative;flex:none;color:var(--dsw-alias-label-tertiary)}
-.hv-quickSwitch [role=switch][aria-checked=true]:not(:disabled){background-color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
 .hv-workspaceMemory[data-enabled=true]{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
 .hv-workspaceMemory[data-enabled=unknown]::after{content:"?";position:absolute;right:-3px;bottom:-2px;font:bold 10px/1 sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
 .hv-workspaceMemory[data-enabled=false]::after{content:"";position:absolute;inset:50% -1px auto;border-top:1.5px solid currentColor;transform:rotate(-45deg)}
@@ -1354,7 +1351,7 @@ ${description}`)) onConfirm();
 .hv-pageTitle{margin:0;font-size:20px;font-weight:500;line-height:28px}
 .hv-stats{margin:4px 0 0;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;font-variant-numeric:tabular-nums}
 .hv-stats b{color:var(--dsw-alias-label-secondary);font-weight:500}
-.hv-stat{white-space:nowrap}
+.hv-stat{display:inline-block;white-space:nowrap}
 .hv-stat+.hv-stat::before{content:" \xB7 ";padding:0 2px}
 .hv-stat-warn b{color:var(--dsw-alias-state-warn-primary)}
 .hv-toolbar{display:flex;flex:none;align-items:center;gap:8px;white-space:nowrap}
@@ -1369,7 +1366,9 @@ ${description}`)) onConfirm();
 .hv-iconButton{display:inline-flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
 .hv-iconButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
 .hv-iconButton:disabled{opacity:.5;cursor:default}
-.hv-sections{width:fit-content;min-width:240px;max-width:100%;margin:-8px 0 32px}
+.hv-sectionRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:-8px 0 32px}
+.hv-sections{width:fit-content;min-width:min(240px,100%);max-width:100%}
+.hv-quickSwitch{display:inline-flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:13px;white-space:nowrap}
 /* Section switching is instant: no sliding indicator, no label color fade. */
 .hv-root .hv-sections,.hv-root .hv-sections *{transition:none}
 .hv-notice{display:flex;align-items:flex-start;gap:9px;margin:-8px 0 20px;padding:12px 14px;border-radius:10px;background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;overflow-wrap:anywhere}
@@ -1530,14 +1529,14 @@ ${description}`)) onConfirm();
   var PANEL_ID = "memory-viewer";
   var SETTINGS_PANEL_ID = "memory-viewer-settings";
   var PACKAGE_NAME = "dsh-memory-viewer";
-  function createSettingsLink() {
-    let open = null;
+  function createLink(initial) {
+    let value = initial;
     const listeners = /* @__PURE__ */ new Set();
     return {
-      get: () => open,
-      /** @param {OpenSettings | null} next */
+      get: () => value,
+      /** @param {T} next */
       set(next) {
-        open = next;
+        value = next;
         for (const listener of listeners) listener();
       },
       /** @param {() => void} listener */
@@ -1568,7 +1567,19 @@ ${description}`)) onConfirm();
         }, "memory-viewer: styles");
         ctx.effect(() => ctx.locale.register(NS, { en: EN, zh: ZH }), "memory-viewer: dictionaries");
         const t = ctx.locale.bind(NS);
-        const settings = createSettingsLink();
+        const settings = createLink(
+          /** @type {OpenSettings | null} */
+          null
+        );
+        const control = createLink(
+          /** @type {PanelSwitch | null} */
+          null
+        );
+        function Panel({ useRemoteAccess }) {
+          const Switch = React.useSyncExternalStore(control.subscribe, control.get);
+          const quickSwitch = Switch && typeof useRemoteAccess === "function" ? h(Switch, { useRemoteAccess }) : null;
+          return h(Page, { t, settings, quickSwitch });
+        }
         const disposers = [];
         disposers.push(
           ctx.slots.inject(
@@ -1582,13 +1593,13 @@ ${description}`)) onConfirm();
         disposers.push(
           ctx.slots.inject(
             "main",
-            () => ctx.slots.register({ name: "main", key: PANEL_ID }, () => h(Page, { t, settings }))
+            () => ctx.slots.register({ name: "main", key: PANEL_ID }, Panel)
           )
         );
         ctx.effect(() => () => {
           for (const dispose of disposers.splice(0)) dispose();
         }, "memory-viewer: panel registration");
-        quick?.(ctx, t);
+        quick?.(ctx, t, control.set);
         if (SettingsPage === null || typeof ctx.inject !== "function") return;
         ctx.inject(["slots", "configForms", "connection", "remote", "remote.credentials", "layout"], (child) => {
           const memory = createDraftMemory();
@@ -1755,40 +1766,30 @@ ${description}`)) onConfirm();
     const portal = createPortal;
     const h = React.createElement;
     const { useApi } = createDataHooks(React);
-    function install(child, t) {
+    function install(child, t, setSwitch) {
       const store = quickStore(child);
       const useStatus = () => React.useSyncExternalStore(store.subscribe, store.getSnapshot);
-      function Trailing({ wide, useRemoteAccess }) {
+      function PanelSwitch({ useRemoteAccess }) {
         const allowed = useRemoteAccess("pluginManager/setBundleEnabled");
         const state = useStatus();
-        const marker = React.useRef(
-          /** @type {HTMLSpanElement | null} */
-          null
-        );
-        const [row, setRow] = React.useState(
-          /** @type {Element | null} */
-          null
-        );
-        React.useLayoutEffect(() => {
-          const button = marker.current?.closest("nav > div > button[aria-describedby]");
-          setRow(button?.parentElement ?? null);
-        }, [wide]);
-        if (!wide) return null;
-        const anchor = h("span", { hidden: true, ref: marker });
-        if (!row || !state) return anchor;
+        if (!state) return null;
         const locked = !allowed || state.locked;
         const reason = state.busy ? "saving" : state.failed ? "failed" : locked ? "locked" : state.status;
-        const control = h(Switch, {
-          checked: state.enabled,
-          disabled: locked || state.busy || state.status === "restart" || state.status === "unknown",
-          label: t("quick.label"),
-          title: t(`quick.${reason}`),
-          onChange: store.change
-        });
-        return h(React.Fragment, null, anchor, portal(
-          h("span", { className: "hv-quickSwitch", onClick: (event) => event.stopPropagation() }, control),
-          row
-        ));
+        const title = t(`quick.${reason}`);
+        return h(
+          "span",
+          { className: "hv-quickSwitch", title },
+          "Hindsight",
+          h(Switch, {
+            checked: state.enabled,
+            disabled: locked || state.busy || state.status === "restart" || state.status === "unknown",
+            label: t("quick.label"),
+            title,
+            onChange: (next) => {
+              if (!locked) void store.change(next);
+            }
+          })
+        );
       }
       function Hero({ sessionId, useWorkspaces }) {
         const state = useStatus();
@@ -1826,16 +1827,16 @@ ${description}`)) onConfirm();
         return h(React.Fragment, null, h("span", { hidden: true, ref: marker }), badge && portal(h(Icon, { size: 15 }), badge));
       }
       const hero = child.slots.inject("conversation.hero.options", () => child.slots.register({ name: "conversation.hero.options", id: "memory-viewer" }, (props) => typeof props.useWorkspaces === "function" && props.sessionId ? h(Hero, props) : null));
-      const sidebar = child.slots.inject("sidebar.panellist.trailing", () => child.slots.register({ name: "sidebar.panellist.trailing", id: "memory-viewer" }, Trailing));
+      setSwitch(PanelSwitch);
       return () => {
+        setSwitch(null);
         hero();
-        sidebar();
         store.dispose();
       };
     }
-    return (ctx, t) => {
+    return (ctx, t, setSwitch) => {
       ctx.inject?.(["slots", "connection", "remote", "remote.pluginManager", "remoteAccess"], (child) => {
-        child.remoteAccess.whenAccess("pluginManager/listBundles", () => install(child, t));
+        child.remoteAccess.whenAccess("pluginManager/listBundles", () => install(child, t, setSwitch));
       });
     };
   }
@@ -2951,7 +2952,7 @@ ${description}`)) onConfirm();
       }
       const PageHeader = memo(
         /** @param {import('./types/ui.js').HeaderProps} props */
-        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
           const tabListId = React.useId();
           const tabItems = useMemo(() => {
             const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
@@ -3022,13 +3023,18 @@ ${description}`)) onConfirm();
               )
             ),
             (bankTab ? errors : []).map((message) => h("div", { key: message, className: "hv-notice hv-notice-error", role: "alert" }, t("state.error", { message }))),
-            h(P.SegmentedTabs, {
-              className: "hv-sections",
-              label: t("label.sections"),
-              value: tab,
-              onChange: onTab,
-              items: tabItems
-            })
+            h(
+              "div",
+              { className: "hv-sectionRow" },
+              h(P.SegmentedTabs, {
+                className: "hv-sections",
+                label: t("label.sections"),
+                value: tab,
+                onChange: onTab,
+                items: tabItems
+              }),
+              quickSwitch
+            )
           );
         }
       );
@@ -3039,7 +3045,7 @@ ${description}`)) onConfirm();
         },
         (previous, next) => previous.active === false && next.active === false
       );
-      function Viewer({ t: hostT, settings }) {
+      function Viewer({ t: hostT, settings, quickSwitch }) {
         const localeKey = `${hostT("title")}\0${hostT("tab.memories")}\0${hostT("state.valid")}`;
         const t = useMemo(
           () => (
@@ -3170,28 +3176,35 @@ ${description}`)) onConfirm();
           [banks]
         );
         const header = useMemo(
-          () => h(PageHeader, {
-            panelPrefix,
-            bank,
-            bankItems,
-            stats: overviewData?.stats ?? null,
-            bankInfo,
-            loaded,
-            refreshing,
-            errors,
-            tab,
-            onTab: showTab,
-            onBank: chooseBank,
-            onRefresh: refresh,
-            onSettings: openSettings,
-            instructions: headerInstructions,
-            onDirectory: setDirectory,
-            t
-          }),
-          [panelPrefix, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
+          () => {
+            const props = {
+              panelPrefix,
+              bank,
+              bankItems,
+              stats: overviewData?.stats ?? null,
+              bankInfo,
+              loaded,
+              refreshing,
+              errors,
+              tab,
+              onTab: showTab,
+              onBank: chooseBank,
+              onRefresh: refresh,
+              onSettings: openSettings,
+              instructions: headerInstructions,
+              onDirectory: setDirectory,
+              t
+            };
+            return {
+              active: h(PageHeader, { ...props, quickSwitch }),
+              inactive: h(PageHeader, { ...props, quickSwitch: null })
+            };
+          },
+          [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
         );
         const renderTab = (id) => {
-          const shared = { header, bank, t, reload, cache, active: tab === id, onBusy };
+          const active = tab === id;
+          const shared = { header: active ? header.active : header.inactive, bank, t, reload, cache, active, onBusy };
           if (id === "memories") return h(MemoriesTab, { ...shared, openDocument, docRequest: memoryRequest?.bank === bank ? memoryRequest : null });
           if (id === "documents") return h(DocumentsTab, { ...shared, openRequest: docRequest?.bank === bank ? docRequest : null, onViewMemories: viewMemoriesOfDocument });
           if (id === "instructions") return h(InstructionsTab, { ...shared, request: instructions, onRetry: retryInstructions });
@@ -3215,7 +3228,7 @@ ${description}`)) onConfirm();
         );
         if (ready(tab) === false) {
           const body = banksRequest.error !== null && bank === null ? h(Failure, { message: banksRequest.error, onRetry: refresh, onSettings: openSettings, t }) : banks !== null && banks.length === 0 ? h(Empty, { glyph: "memory", text: t("state.noBanks") }) : null;
-          panes.push(h("div", { key: "unavailable", className: "hv-pane" }, h(SplitPage, { header, detail: null }, body)));
+          panes.push(h("div", { key: "unavailable", className: "hv-pane" }, h(SplitPage, { header: header.active, detail: null }, body)));
         }
         return h("div", { className: "hv-root" }, panes);
       }

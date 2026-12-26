@@ -25,6 +25,7 @@ export interface HeaderInstructionsSummary {
   loadedBytes: number | null
 }
 export interface HeaderProps {
+  quickSwitch: ReactNode
   bank: string | null
   bankItems: MenuItem[]
   stats: Stats | null

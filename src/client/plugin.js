@@ -16,18 +16,19 @@ const SETTINGS_PANEL_ID = 'memory-viewer-settings'
 const PACKAGE_NAME = 'dsh-memory-viewer'
 
 /**
- * Where the viewer's toolbar finds the settings page. Empty until the Host
- * offers settings services, so the button never points nowhere.
+ * Publish optional controls to the already mounted panel as Host services
+ * and permissions arrive or disappear.
+ * @template T
+ * @param {T} initial
  */
-function createSettingsLink() {
-  /** @type {OpenSettings | null} */
-  let open = null
+function createLink(initial) {
+  let value = initial
   const listeners = new Set()
   return {
-    get: () => open,
-    /** @param {OpenSettings | null} next */
+    get: () => value,
+    /** @param {T} next */
     set(next) {
-      open = next
+      value = next
       for (const listener of listeners) listener()
     },
     /** @param {() => void} listener */
@@ -37,14 +38,15 @@ function createSettingsLink() {
     },
   }
 }
-/** @typedef {ReturnType<typeof createSettingsLink>} SettingsLink */
+/** @typedef {ReturnType<typeof createLink<OpenSettings | null>>} SettingsLink */
+/** @typedef {import('./types/host.js').PanelSwitch} PanelSwitch */
 
 /** Shared registration also keeps the fallback independent of Host controls.
  * @param {typeof import('react')} React
  * @param {import('./types/host.js').UIComponent<import('./types/host.js').IconProps>} Icon
- * @param {import('./types/host.js').UIComponent<{t: Translate, settings: SettingsLink}>} Page
+ * @param {import('./types/host.js').UIComponent<{t: Translate, settings: SettingsLink, quickSwitch: import('react').ReactNode}>} Page
  * @param {import('./types/host.js').UIComponent<SettingsPageProps> | null} [SettingsPage]
- * @param {((ctx: import('./types/host.js').ClientContext, t: Translate) => void) | null} [quick]
+ * @param {((ctx: import('./types/host.js').ClientContext, t: Translate, setSwitch: (control: PanelSwitch | null) => void) => void) | null} [quick]
  * @returns {import('./types/host.js').ClientPlugin}
  */
 export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick = null) {
@@ -66,7 +68,14 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick 
 
       ctx.effect(() => ctx.locale.register(NS, { en: EN, zh: ZH }), 'memory-viewer: dictionaries')
       const t = ctx.locale.bind(NS)
-      const settings = createSettingsLink()
+      const settings = createLink(/** @type {OpenSettings | null} */ (null))
+      const control = createLink(/** @type {PanelSwitch | null} */ (null))
+
+      function Panel({ useRemoteAccess }) {
+        const Switch = React.useSyncExternalStore(control.subscribe, control.get)
+        const quickSwitch = Switch && typeof useRemoteAccess === 'function' ? h(Switch, { useRemoteAccess }) : null
+        return h(Page, { t, settings, quickSwitch })
+      }
 
       const disposers = []
       disposers.push(
@@ -79,14 +88,14 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick 
       )
       disposers.push(
         ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: PANEL_ID }, () => h(Page, { t, settings })),
+          ctx.slots.register({ name: 'main', key: PANEL_ID }, Panel),
         ),
       )
       ctx.effect(() => () => {
         for (const dispose of disposers.splice(0)) dispose()
       }, 'memory-viewer: panel registration')
 
-      quick?.(ctx, t)
+      quick?.(ctx, t, control.set)
 
       // Settings ride optional services: a Host without them keeps the viewer
       // and simply offers no settings page.

@@ -1,6 +1,7 @@
 /** @typedef {import('./types/host.js').ClientContext} ClientContext */
 /** @typedef {import('./types/host.js').QuickServices} QuickServices */
 /** @typedef {import('./types/host.js').Translate} Translate */
+/** @typedef {(control: import('./types/host.js').PanelSwitch | null) => void} SetSwitch */
 
 import { ROUTES } from '../../shared/routes.js'
 import { createDataHooks } from './data.js'
@@ -114,32 +115,23 @@ export function createQuickControls(React, resolve, Switch, Icon) {
   const h = React.createElement
   const { useApi } = createDataHooks(React)
 
-  /** @param {ClientContext & QuickServices} child @param {Translate} t */
-  function install(child, t) {
+  /** @param {ClientContext & QuickServices} child @param {Translate} t @param {SetSwitch} setSwitch */
+  function install(child, t, setSwitch) {
     const store = quickStore(child)
     const useStatus = () => React.useSyncExternalStore(store.subscribe, store.getSnapshot)
 
-    function Trailing({ wide, useRemoteAccess }) {
+    function PanelSwitch({ useRemoteAccess }) {
       const allowed = useRemoteAccess('pluginManager/setBundleEnabled')
       const state = useStatus()
-      const marker = React.useRef(/** @type {HTMLSpanElement | null} */ (null))
-      const [row, setRow] = React.useState(/** @type {Element | null} */ (null))
-      React.useLayoutEffect(() => {
-        const button = marker.current?.closest('nav > div > button[aria-describedby]')
-        setRow(button?.parentElement ?? null)
-      }, [wide])
-      if (!wide) return null
-      const anchor = h('span', { hidden: true, ref: marker })
-      if (!row || !state) return anchor
+      if (!state) return null
       const locked = !allowed || state.locked
       const reason = state.busy ? 'saving' : state.failed ? 'failed' : locked ? 'locked' : state.status
-      const control = h(Switch, {
-        checked: state.enabled, disabled: locked || state.busy || state.status === 'restart' || state.status === 'unknown',
-        label: t('quick.label'), title: t(`quick.${reason}`), onChange: store.change,
-      })
-      // Portal events still bubble through React's viewer button, unlike native DOM events.
-      return h(React.Fragment, null, anchor, portal(
-        h('span', { className: 'hv-quickSwitch', onClick: event => event.stopPropagation() }, control), row))
+      const title = t(`quick.${reason}`)
+      return h('span', { className: 'hv-quickSwitch', title }, 'Hindsight',
+        h(Switch, {
+          checked: state.enabled, disabled: locked || state.busy || state.status === 'restart' || state.status === 'unknown',
+          label: t('quick.label'), title, onChange: next => { if (!locked) void store.change(next) },
+        }))
     }
 
     function Hero({ sessionId, useWorkspaces }) {
@@ -178,15 +170,14 @@ export function createQuickControls(React, resolve, Switch, Icon) {
     const hero = child.slots.inject('conversation.hero.options', () =>
       child.slots.register({ name: 'conversation.hero.options', id: 'memory-viewer' }, props =>
         typeof props.useWorkspaces === 'function' && props.sessionId ? h(Hero, props) : null))
-    const sidebar = child.slots.inject('sidebar.panellist.trailing', () =>
-      child.slots.register({ name: 'sidebar.panellist.trailing', id: 'memory-viewer' }, Trailing))
-    return () => { hero(); sidebar(); store.dispose() }
+    setSwitch(PanelSwitch)
+    return () => { setSwitch(null); hero(); store.dispose() }
   }
 
-  /** @param {ClientContext} ctx @param {Translate} t */
-  return (ctx, t) => {
+  /** @param {ClientContext} ctx @param {Translate} t @param {SetSwitch} setSwitch */
+  return (ctx, t, setSwitch) => {
     ctx.inject?.(['slots', 'connection', 'remote', 'remote.pluginManager', 'remoteAccess'], child => {
-      child.remoteAccess.whenAccess('pluginManager/listBundles', () => install(child, t))
+      child.remoteAccess.whenAccess('pluginManager/listBundles', () => install(child, t, setSwitch))
     })
   }
 }

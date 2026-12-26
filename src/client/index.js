@@ -1343,7 +1343,7 @@ window.__ModuleLoader__.load({
      * sections. A plain div, not <header>: skins animate `header:has([role=tablist])`
      * as the chat workspace header, and each tab page mounts its own heading.
      */
-    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix }) {
+    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
       const tabListId = React.useId()
       const tabItems = useMemo(() => {
         /** @param {string} id */
@@ -1426,13 +1426,18 @@ window.__ModuleLoader__.load({
           ),
         ),
         (bankTab ? errors : []).map((message) => h('div', { key: message, className: 'hv-notice hv-notice-error', role: 'alert' }, t('state.error', { message }))),
-        h(P.SegmentedTabs, {
-          className: 'hv-sections',
-          label: t('label.sections'),
-          value: tab,
-          onChange: onTab,
-          items: tabItems,
-        }),
+        h(
+          'div',
+          { className: 'hv-sectionRow' },
+          h(P.SegmentedTabs, {
+            className: 'hv-sections',
+            label: t('label.sections'),
+            value: tab,
+            onChange: onTab,
+            items: tabItems,
+          }),
+          quickSwitch,
+        ),
       )
     })
 
@@ -1449,9 +1454,9 @@ window.__ModuleLoader__.load({
     )
 
     /** The panel page: one kept-alive page per visited tab, sharing a heading.
-     * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}}} props
+     * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}, quickSwitch: ReactNode}} props
      */
-    function Viewer({ t: hostT, settings }) {
+    function Viewer({ t: hostT, settings, quickSwitch }) {
       // Host `locale.bind()` returns a stable function across language switches.
       // Derive a lightweight locale key so memoized labels/headers invalidate
       // immediately when the active language changes without extra renders otherwise.
@@ -1589,8 +1594,8 @@ window.__ModuleLoader__.load({
         [banks],
       )
       const header = useMemo(
-        () =>
-          h(PageHeader, {
+        () => {
+          const props = {
             panelPrefix,
             bank,
             bankItems,
@@ -1607,12 +1612,19 @@ window.__ModuleLoader__.load({
             instructions: headerInstructions,
             onDirectory: setDirectory,
             t,
-          }),
-        [panelPrefix, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t],
+          }
+          // Keep the write control and its subscriptions out of hidden panes.
+          return {
+            active: h(PageHeader, { ...props, quickSwitch }),
+            inactive: h(PageHeader, { ...props, quickSwitch: null }),
+          }
+        },
+        [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t],
       )
 
       const renderTab = (id) => {
-        const shared = { header, bank, t, reload, cache, active: tab === id, onBusy }
+        const active = tab === id
+        const shared = { header: active ? header.active : header.inactive, bank, t, reload, cache, active, onBusy }
         if (id === 'memories') return h(MemoriesTab, { ...shared, openDocument, docRequest: memoryRequest?.bank === bank ? memoryRequest : null })
         if (id === 'documents') return h(DocumentsTab, { ...shared, openRequest: docRequest?.bank === bank ? docRequest : null, onViewMemories: viewMemoriesOfDocument })
         if (id === 'instructions') return h(InstructionsTab, { ...shared, request: instructions, onRetry: retryInstructions })
@@ -1646,7 +1658,7 @@ window.__ModuleLoader__.load({
             : banks !== null && banks.length === 0
               ? h(Empty, { glyph: 'memory', text: t('state.noBanks') })
               : null
-        panes.push(h('div', { key: 'unavailable', className: 'hv-pane' }, h(SplitPage, { header, detail: null }, body)))
+        panes.push(h('div', { key: 'unavailable', className: 'hv-pane' }, h(SplitPage, { header: header.active, detail: null }, body)))
       }
 
       return h('div', { className: 'hv-root' }, panes)

@@ -1,19 +1,34 @@
 # Memory Viewer
 
-Browse Hindsight memories, source documents, pages, and workspace instructions in the [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) sidebar. The viewer never edits stored memories.
+**简体中文** · [English](https://github.com/WUZICANGJIE/dsh-memory-viewer/blob/main/docs/README.en.md)
+
+在 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 侧栏查看 Hindsight 记住了什么，找到对应的来源文档，或翻阅记忆库里的页面。查看器不会修改已存的记忆。
+
+![记忆查看器中的记忆列表和详情（示例数据）](https://raw.githubusercontent.com/WUZICANGJIE/dsh-memory-viewer/main/docs/images/overview.png)
+
+## 安装
+
+查看内容需要 DSH 所有者权限，即使在本机访问也一样。
 
 ```sh
 dsh plugin --profile web add dsh-memory-viewer
 ```
 
-Restart DSH and refresh the page. Open **Memory Viewer → Settings** to set the Hindsight URL, token, and default bank if needed. Workspace instructions do not require Hindsight.
+重启 DSH，刷新网页。
 
-With the [Hindsight integration](https://www.npmjs.com/package/@vectorize-io/hindsight-coding-agents) installed, the switch next to **Memory** turns that integration on or off for the entire Web profile. The icon beside the workspace name on the new chat screen shows its policy, not server health. Neither control edits workspace rules. Resuming a conversation after re-enabling Hindsight can upload earlier turns, including those sent while it was off.
+## 开始使用
 
-**Viewer reads require a DSH owner session**, including on localhost. Use a Hindsight token scoped to the banks you intend to show. The default bank only sets the initial selection.
+1. 打开 **插件 → 记忆查看器 → 设置**。按需填写 Hindsight 服务器地址、API 令牌和默认记忆库，点「保存并测试」。
+2. 在侧栏打开「记忆」，选一条记录查看详情。即使没连接 Hindsight，也可以在「指令」里读工作区的 `AGENTS.md`。
 
-For failures, look for `[memory-viewer]` in DSH host stderr. Each warning contains only fixed `purpose`, `stage`, and `code` labels.
+## 开关和图标有什么区别？
 
-Development: Node.js 22+, `npm ci`, `npm test`. Run `npm run build` after changing the frontend.
+安装 [Hindsight 集成](https://www.npmjs.com/package/@vectorize-io/hindsight-coding-agents) 后，打开「记忆」，右上方标签栏末尾的 **Hindsight** 开关控制当前 Web 配置下所有会话的记忆集成。关闭后仍可使用查看器。新会话中，工作区名称旁的图标只显示当前工作区的记忆策略，不代表服务器是否在线。两者都不会改写工作区规则。
 
-Entirely vibe-coded: the code was written by AI and has not been fully security-audited. Licensed under [MITNC-1.0 (MIT + NO CLAUDE)](LICENSE) starting with 0.2.0.
+**重新开启后继续旧对话，Hindsight 可能补传之前的消息，包括关闭期间的内容。** 默认记忆库只决定先打开哪个库，请用令牌限制可访问的范围。
+
+---
+
+[npm](https://www.npmjs.com/package/dsh-memory-viewer) · [MITNC-1.0 (MIT + NO CLAUDE)](https://github.com/WUZICANGJIE/dsh-memory-viewer/blob/main/LICENSE)
+
+代码由 AI 编写，未经完整安全审计。

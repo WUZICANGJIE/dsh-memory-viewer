@@ -23,6 +23,10 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   const requests = []
   const items = ['A', 'B', 'C'].map(workspaceId => ({ workspaceId, title: 'same', sessionIds: [`draft-${workspaceId}`] }))
   window.fetch = async (url, options) => {
+    if (url.pathname !== '/api/memory-viewer/workspace-policy') {
+      const data = url.pathname.endsWith('/banks') ? { banks: [{ bank_id: 'A' }] } : { items: [], total: 0 }
+      return { ok: true, json: async () => data }
+    }
     requests.push([url.pathname, options.method, options.credentials])
     return policy ?? { ok: true, json: async () => ({ workspaces: [
       { workspaceId: 'A', enabled: true }, { workspaceId: 'B', enabled: false }, { workspaceId: 'C', enabled: null },
@@ -31,7 +35,7 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   const writes = [], visits = [], disposers = [], slots = new Map()
   const bundle = { name, installed: true, availability: 'profile', enabled: true, rows: [{ moduleName, entryId: 'hindsight' }] }
   const plugin = { moduleName, entryId: 'hindsight', enabled: true, fiberPhase: 'active' }
-  let changed, reconnect, dictionaries, extension, generation = { id: 1 }
+  let changed, reconnect, dictionaries, extension, setInventoryAccess, generation = { id: 1 }
   const pluginManager = {
     listBundles: async () => ok([bundle]),
     listPlugins: async () => ok(bundle.enabled ? [plugin] : []),
@@ -45,6 +49,9 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
     ...manager,
   }
   const primitives = new Proxy({
+    SegmentedTabs: ({ className, items, onChange }) => h('div', { className, role: 'tablist' },
+      items.map(item => h('button', { key: item.value, role: 'tab', onClick: () => onChange(item.value) }, item.label))),
+    Input: ({ type }) => h('input', { type }),
     Switch: ({ checked, onChange, label, disabled, title }) => h('button', {
       type: 'button', role: 'switch', 'aria-checked': checked, 'aria-label': label, disabled, title, onClick: () => onChange(!checked),
     }),
@@ -62,7 +69,15 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
     },
     inject: (services, fn) => { if (services.includes('remote.pluginManager')) fn(ctx) },
     connection: { generation: { getSnapshot: () => generation, subscribe: fn => { reconnect = fn; return () => { reconnect = null } } } },
-    remoteAccess: { whenAccess: (_, fn) => disposers.push(fn()) },
+    remoteAccess: { whenAccess: (action, fn) => {
+      assert.equal(action, 'pluginManager/listBundles')
+      let dispose = fn()
+      setInventoryAccess = allowed => {
+        dispose?.()
+        dispose = allowed ? fn() : null
+      }
+      disposers.push(() => dispose?.())
+    } },
     remote: { pluginManager, $on: (event, fn) => {
       assert.equal(event, 'plugin-manager/changed')
       changed = fn
@@ -75,9 +90,12 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
     for (const dispose of disposers.reverse()) dispose?.()
     dom.window.close()
   })
-  const render = async ({ wide = true, draft, chipShape = true, workspaceHook = true } = {}) => act(async () => {
-    const slot = slots.get('sidebar.panellist.trailing')
-    const trailing = slot?.id === 'memory-viewer' ? h(slot.component, { wide, useRemoteAccess: () => canWrite }) : null
+  const useRemoteAccess = action => {
+    assert.equal(action, 'pluginManager/setBundleEnabled')
+    return canWrite
+  }
+  const render = async ({ open = true, accessHook = true, draft, chipShape = true, workspaceHook = true } = {}) => act(async () => {
+    const panel = open && h(slots.get('main').component, { useRemoteAccess: accessHook ? useRemoteAccess : undefined })
     const options = slots.get('conversation.hero.options')?.component
     const chip = id => h('button', { id, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': false,
       onClick: () => visits.push(id) }, h('svg'), h('span', null, 'same'), chipShape && h('svg'))
@@ -87,24 +105,36 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
       h('div', null, h('div', { 'data-slot': 'conversation.hero.options' }, options && h(options, {
         sessionId: `draft-${draft}`, useWorkspaces: workspaceHook ? select => select({ items, phase: 'ready' }) : undefined,
       }))))
-    root.render(h(React.Fragment, null, hero, h('nav', null, chip('sidebar'), h('div', { id: 'entry' },
-      h('button', { type: 'button', 'aria-describedby': 'trailing', onClick: () => visits.push('viewer') },
-        h('span', { id: 'trailing' }, trailing)),
+    root.render(h(React.Fragment, null, hero, panel, h('nav', null, chip('sidebar'), h('div', { id: 'entry' },
+      h('button', { type: 'button', onClick: () => visits.push('viewer') }, h(slots.get('sidebar.panellist').component)),
       h('button', { type: 'button', onClick: () => visits.push('unpin') })))))
   })
   await act(async () => { extension.apply(ctx) })
   await render()
-  return { slots, requests, writes, visits, bundle, plugin, pluginManager, items, render, changed: () => changed(),
+  return { slots, requests, writes, visits, bundle, plugin, pluginManager, items, render, setInventoryAccess, changed: () => changed(),
     reconnect: next => { generation = next; reconnect() } }
 }
 
-test('wide Memory row: separate native switch can re-enable a disabled bundle with no live plugin', async () => {
-  const { writes, visits, render } = await mount()
+test('the panel tab row owns the native switch, not the sidebar or tablist', async () => {
+  const { slots, writes, visits, render } = await mount()
+  assert.ok(!slots.has('sidebar.panellist.trailing'))
+  assert.ok(!document.querySelector('nav [role="switch"]'))
+  const tabs = document.querySelector('.hv-root [role="tablist"]')
+  const control = tabs.nextElementSibling
+  assert.ok(control?.contains(toggle()))
+  assert.equal(control.textContent, 'Hindsight')
+  assert.ok(control.compareDocumentPosition(document.querySelector('input[type="search"]')) & window.Node.DOCUMENT_POSITION_FOLLOWING)
+  assert.equal(toggle().getAttribute('aria-label'), 'Hindsight global switch')
+  assert.match(toggle().title, /on globally/)
   assert.equal(toggle()?.getAttribute('aria-checked'), 'true')
   assert.equal(toggle().parentElement.closest('button') === null, true)
-  assert.ok(toggle().closest('#entry'))
   assert.deepEqual(writes, [])
   await act(async () => toggle().click())
+  assert.equal(toggle()?.getAttribute('aria-checked'), 'false')
+  assert.match(toggle().title, /off globally/)
+  await render({ open: false })
+  assert.ok(!toggle())
+  await render()
   assert.equal(toggle()?.getAttribute('aria-checked'), 'false')
   await act(async () => toggle().click())
   assert.equal(toggle()?.getAttribute('aria-checked'), 'true')
@@ -112,9 +142,42 @@ test('wide Memory row: separate native switch can re-enable a disabled bundle wi
   assert.deepEqual(visits, [])
   for (const button of document.querySelectorAll('#entry > button:not([role])')) button.click()
   assert.deepEqual(visits, ['viewer', 'unpin'])
-  await render({ wide: false })
-  assert.ok(!toggle())
 })
+
+test('only the active pane hosts the switch across all four kept-alive tabs', async () => {
+  const { writes } = await mount({ locale: 'zh' })
+  for (const label of ['文档', '页面', '指令', '记忆']) {
+    const tabs = document.querySelectorAll('.hv-pane[data-active="true"] [role="tab"]')
+    await act(async () => [...tabs].find(tab => tab.textContent === label).click())
+    assert.equal(document.querySelectorAll('[role="switch"]').length, 1)
+    assert.equal(toggle().closest('[role="tabpanel"]').getAttribute('aria-label'), label)
+    assert.equal(toggle().getAttribute('aria-label'), 'Hindsight 总开关')
+    assert.equal(toggle().title, 'Hindsight 已全局开启')
+  }
+  assert.deepEqual(writes, [])
+})
+
+test('a main slot without the access hook cannot expose a write control', async () => {
+  const { render, writes } = await mount()
+  await render({ accessHook: false, draft: 'A' })
+  assert.ok(!toggle())
+  assert.ok(document.querySelector('.hv-root [role="tablist"]'))
+  assert.equal(badge()?.dataset.enabled, 'true')
+  assert.deepEqual(writes, [])
+})
+
+test('losing and regaining inventory access updates an open panel without remounting it', async () => {
+  const { setInventoryAccess, writes } = await mount()
+  const tabs = document.querySelector('[role="tablist"]')
+  assert.ok(toggle())
+  await act(async () => setInventoryAccess(false))
+  assert.ok(!toggle())
+  await act(async () => setInventoryAccess(true))
+  assert.ok(tabs.isConnected)
+  assert.equal(toggle()?.getAttribute('aria-checked'), 'true')
+  assert.deepEqual(writes, [])
+})
+
 test('hero badge follows the session workspace ID, not the title, without decorating sidebars or menus', async () => {
   const { render, requests, visits } = await mount({ locale: 'zh' })
   await render({ draft: 'A' })

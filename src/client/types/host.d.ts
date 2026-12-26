@@ -48,6 +48,7 @@ export interface SettingsServices {
   layout: { selectPanel(id: string): void }
 }
 export type CreatePortal = (children: ReactNode, target: Element) => ReactNode
+export type PanelSwitch = UIComponent<{ useRemoteAccess: (action: string) => boolean }>
 type RemoteResult<T> = { ok: true; value: T } | { ok: false }
 export interface PluginManager {
   listBundles(options: { names: string[] }): Promise<RemoteResult<{

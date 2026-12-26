@@ -1,8 +1,5 @@
 
-/* Leave the host's absolute Unpin target clear. */
-.hv-quickSwitch{display:inline-flex;align-items:center;margin-right:32px}
 .hv-workspaceMemory{display:inline-flex;position:relative;flex:none;color:var(--dsw-alias-label-tertiary)}
-.hv-quickSwitch [role=switch][aria-checked=true]:not(:disabled){background-color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
 .hv-workspaceMemory[data-enabled=true]{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
 .hv-workspaceMemory[data-enabled=unknown]::after{content:"?";position:absolute;right:-3px;bottom:-2px;font:bold 10px/1 sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
 .hv-workspaceMemory[data-enabled=false]::after{content:"";position:absolute;inset:50% -1px auto;border-top:1.5px solid currentColor;transform:rotate(-45deg)}
@@ -23,7 +20,7 @@
 .hv-pageTitle{margin:0;font-size:20px;font-weight:500;line-height:28px}
 .hv-stats{margin:4px 0 0;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;font-variant-numeric:tabular-nums}
 .hv-stats b{color:var(--dsw-alias-label-secondary);font-weight:500}
-.hv-stat{white-space:nowrap}
+.hv-stat{display:inline-block;white-space:nowrap}
 .hv-stat+.hv-stat::before{content:" · ";padding:0 2px}
 .hv-stat-warn b{color:var(--dsw-alias-state-warn-primary)}
 .hv-toolbar{display:flex;flex:none;align-items:center;gap:8px;white-space:nowrap}
@@ -38,7 +35,9 @@
 .hv-iconButton{display:inline-flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
 .hv-iconButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
 .hv-iconButton:disabled{opacity:.5;cursor:default}
-.hv-sections{width:fit-content;min-width:240px;max-width:100%;margin:-8px 0 32px}
+.hv-sectionRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:-8px 0 32px}
+.hv-sections{width:fit-content;min-width:min(240px,100%);max-width:100%}
+.hv-quickSwitch{display:inline-flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:13px;white-space:nowrap}
 /* Section switching is instant: no sliding indicator, no label color fade. */
 .hv-root .hv-sections,.hv-root .hv-sections *{transition:none}
 .hv-notice{display:flex;align-items:flex-start;gap:9px;margin:-8px 0 20px;padding:12px 14px;border-radius:10px;background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;overflow-wrap:anywhere}

@@ -44,9 +44,10 @@ function createSettingsLink() {
  * @param {import('./types/host.js').UIComponent<import('./types/host.js').IconProps>} Icon
  * @param {import('./types/host.js').UIComponent<{t: Translate, settings: SettingsLink}>} Page
  * @param {import('./types/host.js').UIComponent<SettingsPageProps> | null} [SettingsPage]
+ * @param {((ctx: import('./types/host.js').ClientContext, t: Translate) => void) | null} [quick]
  * @returns {import('./types/host.js').ClientPlugin}
  */
-export function createPanelPlugin(React, Icon, Page, SettingsPage = null) {
+export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick = null) {
   const h = React.createElement
   return {
     inject: ['slots', 'locale'],
@@ -84,6 +85,8 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null) {
       ctx.effect(() => () => {
         for (const dispose of disposers.splice(0)) dispose()
       }, 'memory-viewer: panel registration')
+
+      quick?.(ctx, t)
 
       // Settings ride optional services: a Host without them keeps the viewer
       // and simply offers no settings page.

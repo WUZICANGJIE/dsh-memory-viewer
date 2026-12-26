@@ -9,6 +9,7 @@ export type Translate = (key: string, params?: Record<string, string | number>) 
 export type MenuItem = { id: string; label: string; short?: string }
 export type TabItem = { value: string; label: ReactNode; id: string; panelId: string }
 export interface Primitives {
+  Switch?: UIComponent<{ checked: boolean; onChange: (next: boolean) => void; label: string; disabled: boolean; title: string }>
   Button: UIComponent<ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'ghost' | 'outline' | 'primary' | 'toolbar'; size?: 'md' | 'sm'; icon?: ReactNode }>
   Input: UIComponent<InputHTMLAttributes<HTMLInputElement> & { icon?: ReactNode }>
   Tag: UIComponent<{ tone?: Tone; className?: string; children?: ReactNode }>
@@ -34,6 +35,7 @@ export interface Primitives {
 }
 export interface HostRequire {
   (name: 'react'): typeof import('react')
+  (name: 'react-dom'): { createPortal: CreatePortal }
   (name: '@deepseek-ai/dsh-client-ui-primitives'): unknown
 }
 export type Dispose = () => void
@@ -44,6 +46,21 @@ export interface SettingsServices {
   connection: { generation: { getSnapshot(): Generation; subscribe(listener: () => void): Dispose } }
   remote: { credentials: { set(ref: string, value: string): Promise<{ ok: boolean }>; unset(ref: string): Promise<{ ok: boolean }> } }
   layout: { selectPanel(id: string): void }
+}
+export type CreatePortal = (children: ReactNode, target: Element) => ReactNode
+type RemoteResult<T> = { ok: true; value: T } | { ok: false }
+export interface PluginManager {
+  listBundles(options: { names: string[] }): Promise<RemoteResult<{
+    name: string; enabled: boolean; availability: string; readOnlyReason?: string; error?: unknown
+    rows: { moduleName: string; entryId?: string }[]
+  }[]>>
+  listPlugins(): Promise<RemoteResult<{ moduleName: string; entryId: string; enabled: boolean; fiberPhase: string | null }[]>>
+  setBundleEnabled(name: string, enabled: boolean): Promise<RemoteResult<{ application: string }>>
+}
+export interface QuickServices {
+  connection: SettingsServices['connection']
+  remote: { pluginManager: PluginManager; $on(event: 'plugin-manager/changed', listener: () => void): Dispose }
+  remoteAccess: { whenAccess(action: string, callback: () => Dispose): Dispose }
 }
 export interface ClientContext {
   effect(callback: () => Dispose | void, label?: string): void
@@ -56,6 +73,7 @@ export interface ClientContext {
     register(registration: { name: string; id?: string; key?: string; order?: number; label?: () => string }, component: UIComponent<any>): Dispose
   }
   /** Optional services: the callback runs once they are all available. */
+  inject?(services: ['slots', 'connection', 'remote', 'remote.pluginManager', 'remoteAccess'], callback: (child: ClientContext & QuickServices) => void): void
   inject?(services: string[], callback: (child: ClientContext & SettingsServices) => void): void
 }
 export interface ClientPlugin { inject: string[]; apply(ctx: ClientContext): void }

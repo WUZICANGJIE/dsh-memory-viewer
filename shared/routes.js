@@ -10,6 +10,7 @@ export const ROUTES = {
   pages: '/api/memory-viewer/pages',
   page: '/api/memory-viewer/page',
   instructions: '/api/memory-viewer/instructions',
+  workspacePolicy: '/api/memory-viewer/workspace-policy',
   settings: '/api/memory-viewer/settings',
   check: '/api/memory-viewer/check',
 }

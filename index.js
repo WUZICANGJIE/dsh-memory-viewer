@@ -15,9 +15,9 @@
  * the volatile Config fields below pick those writes up without a remount.
  */
 import { createReadStream } from 'node:fs'
-import { open, readFile, stat } from 'node:fs/promises'
+import { lstat, open, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import z from '@deepseek-ai/schemastery'
@@ -234,7 +234,7 @@ function createSettingsReader(config, getCredentials) {
       configFile: { path: tildePath(configPath()), found: file !== null },
     }
   }
-  return Object.assign(read, { describe, snapshotRow, tokenRef })
+  return Object.assign(read, { describe, snapshotRow, tokenRef, readFileConfig })
 }
 
 // ------------------------------------------------------------------- upstream ---
@@ -641,11 +641,151 @@ function listSessionDirectories(ctx, noteFailure) {
   }
 }
 
+// ----------------------------------------------------------- workspace policy ---
+
+// hindsight-coding-agents 0.10.1, dist/dsh.js: loadConfig applies environment,
+// then file, then harness. This reports config admission, not credentials,
+// plugin lifecycle, server availability or the agent's cached runtime state.
+function envFlag(value) {
+  if (!value?.trim()) return undefined
+  return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase())
+}
+
+function workspaceConfig(file) {
+  if (!file) return null
+  const dsh = file.harnesses?.dsh
+  const raw = {
+    disabled: envFlag(process.env.HINDSIGHT_DISABLED),
+    dynamicBankId: envFlag(process.env.HINDSIGHT_DYNAMIC_BANK_ID),
+    bankId: process.env.HINDSIGHT_BANK_ID,
+    requireGitRepo: envFlag(process.env.HINDSIGHT_REQUIRE_GIT_REPO),
+    resolveWorktrees: envFlag(process.env.HINDSIGHT_RESOLVE_WORKTREES),
+    optInOnly: envFlag(process.env.HINDSIGHT_OPT_IN_ONLY),
+    optInPaths: process.env.HINDSIGHT_OPT_IN_PATHS?.split(',').map(path => path.trim()),
+    ...file,
+    ...dsh,
+  }
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+  const sections = [file.harnesses, dsh, file.paths, dsh?.paths, file.banks, dsh?.banks, raw.mapPathToBank]
+  if (sections.some(value => value !== undefined && !record(value))) return null
+  const flags = [raw.disabled, raw.optInOnly, raw.resolveWorktrees, raw.requireGitRepo, raw.dynamicBankId]
+  if (flags.some(value => value !== undefined && typeof value !== 'boolean')) return null
+  if (raw.optInPaths !== undefined && !Array.isArray(raw.optInPaths)) return null
+  if (raw.bankId !== undefined && typeof raw.bankId !== 'string') return null
+  if (Object.values(raw.mapPathToBank ?? {}).some(value => typeof value !== 'string' || !value)) return null
+  const paths = { ...file.paths, ...dsh?.paths }
+  const banks = { ...file.banks, ...dsh?.banks }
+  for (const section of [...Object.values(paths), ...Object.values(banks)]) {
+    if (!record(section) || (section.disabled !== undefined && typeof section.disabled !== 'boolean')) return null
+  }
+  const dynamic = raw.dynamicBankId ?? !raw.bankId
+  const optIn = (raw.optInPaths ?? []).filter(path => typeof path === 'string' && path.trim())
+  return {
+    disabled: raw.disabled,
+    bankId: dynamic ? null : (raw.bankId || 'coding'),
+    banks,
+    bankRules: Object.values(banks).some(bank => bank?.disabled !== undefined),
+    requireGitRepo: raw.requireGitRepo,
+    resolveWorktrees: raw.resolveWorktrees ?? true,
+    optInOnly: raw.optInOnly,
+    optIn: pathRules(Object.fromEntries(optIn.map(path => [path, true]))),
+    mapped: pathRules(raw.mapPathToBank ?? {}),
+    paths: pathRules(paths),
+  }
+}
+
+function comparablePath(path) {
+  const nfc = path.normalize('NFC')
+  return process.platform === 'win32' ? nfc.toLowerCase() : nfc
+}
+
+function pathRules(map) {
+  return Object.entries(map).map(([key, value]) => {
+    const path = key === '~' || key.startsWith('~/') ? join(homedir(), key.slice(1)) : key
+    const dir = normalize(path).replace(process.platform === 'win32' ? /\\+$/ : /\/+$/, '')
+    return { dir: comparablePath(dir), length: dir.length, value }
+  }).sort((a, b) => b.length - a.length)
+}
+
+function lookup(rules, cwd) {
+  return rules.find(({ dir }) => cwd === dir || cwd.startsWith(dir + sep))?.value
+}
+
+// Only stat markers above a registry path. Never run git, read repository
+// contents or follow worktree pointers, bare layouts or external fallback roots.
+async function ordinaryRepo(path) {
+  const marker = path => lstat(path).catch(error => {
+    if (isMissingFile(error)) return null
+    throw error
+  })
+  try {
+    for (let dir = path; ; dir = dirname(dir)) {
+      const git = await marker(join(dir, '.git'))
+      if (git) {
+        if (!git.isDirectory() || await marker(join(dir, '.git', 'commondir'))) return null
+        return true
+      }
+      if (await marker(join(dir, 'HEAD'))) return null
+      if (dirname(dir) === dir) return process.env.CLAUDE_PROJECT_DIR ? null : false
+    }
+  } catch {
+    return null
+  }
+}
+
+async function workspaceEnabled(config, path) {
+  if (!config || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return null
+  if (config.disabled) return false
+  const cwd = comparablePath(normalize(path))
+  const mapped = lookup(config.mapped, cwd)
+  const section = lookup(config.paths, cwd)
+  const needsOptIn = config.optInOnly && !mapped && !lookup(config.optIn, cwd)
+  const needsRepo = config.requireGitRepo && !mapped
+  // An ordinary repo's root is an ancestor, already covered by prefix matching.
+  // A linked worktree could inherit a rule from an unrelated main directory.
+  const fallback = config.resolveWorktrees && (
+    (needsOptIn && (config.optIn.length || config.mapped.length)) ||
+    (!section && config.paths.length) || (!mapped && config.mapped.length && config.bankRules)
+  )
+  if (needsRepo || fallback) {
+    const repo = await ordinaryRepo(path)
+    if (repo === null || (needsRepo && !repo)) return repo
+  }
+  if (needsOptIn) return false
+  const bankId = mapped || config.bankId
+  if (!bankId && config.bankRules) return null
+  const bank = bankId && config.banks[bankId]
+  return !(bank?.disabled ?? section?.disabled)
+}
+
+async function listWorkspacePolicy(ctx, readFileConfig, noteFailure) {
+  try {
+    const registry = ctx.get ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry
+    const rows = await registry?.list?.()
+    if (!Array.isArray(rows) || rows.length === 0) return []
+    const config = workspaceConfig(await readFileConfig(noteFailure))
+    const results = await Promise.all(rows.map(async row => {
+      const workspaceId = row?.id
+      if (typeof workspaceId !== 'string' || !workspaceId.trim() || /[\/\\\0]/.test(workspaceId)) return null
+      try {
+        return { workspaceId, enabled: await workspaceEnabled(config, row.path) }
+      } catch {
+        return { workspaceId, enabled: null }
+      }
+    }))
+    return results.filter(Boolean)
+  } catch {
+    noteFailure('workspace', 'registry')
+    return []
+  }
+}
+
 // ------------------------------------------------------------------- routing ---
 
 // Fail closed if a new call site accidentally supplies free-form data.
 const FAILURE_CODES = {
   config: ['read', 'invalid'],
+  workspace: ['registry'],
   credentials: ['lookup', 'resolve', 'describe', 'token'],
   settings: ['read'],
   upstream: ['auth', 'http', 'timeout', 'unreachable'],
@@ -757,11 +897,11 @@ function requireRecord(value, idField = 'id') {
 /**
  * Build every route this plugin owns.
  * @param readSettings - async settings resolver, with `describe` for the settings page.
- * @param listDirectories - live session working directories, most recent first.
+ * @param ctx - Host context for optional session and workspace services.
  * @param describeOwner - settings namespace and token-credential state, never a value.
  * @returns the route list for `ctx.connection.fetch.register`.
  */
-function makeRoutes(readSettings, listDirectories, describeOwner) {
+function makeRoutes(readSettings, ctx, describeOwner) {
   /** @param {keyof typeof ROUTES} purpose */
   const route = (purpose, handle, { needsSettings = true } = {}) => ({
     path: ROUTES[purpose],
@@ -935,11 +1075,15 @@ function makeRoutes(readSettings, listDirectories, describeOwner) {
     // Only a live session's directory is accepted, so the browser cannot probe
     // arbitrary paths; anything else falls back to the most recent session.
     route('instructions', async ({ params, signal, noteFailure }) => {
-      const directories = listDirectories(noteFailure)
+      const directories = listSessionDirectories(ctx, noteFailure)
       const requested = params.get('cwd')
       const cwd = directories.some((entry) => entry.cwd === requested) ? requested : directories[0]?.cwd ?? null
       return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal, noteFailure)) } }
     }, { needsSettings: false }),
+
+    route('workspacePolicy', async ({ noteFailure }) => ({
+      status: 200, body: { workspaces: await listWorkspacePolicy(ctx, readSettings.readFileConfig, noteFailure) },
+    }), { needsSettings: false }),
 
     // What the settings page needs to draw its fields: the row's own values,
     // what each empty field falls back to, and where the token comes from.
@@ -1022,7 +1166,7 @@ export function apply(ctx, config) {
   })
 
   // Each registration is an effect of the viewer's Cordis context.
-  for (const route of makeRoutes(readSettings, (noteFailure) => listSessionDirectories(ctx, noteFailure), describeOwner)) {
+  for (const route of makeRoutes(readSettings, ctx, describeOwner)) {
     registry.register(route)
   }
 }

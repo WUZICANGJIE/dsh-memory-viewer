@@ -1,6 +1,7 @@
 import { ROUTES as API } from '../../shared/routes.js'
 import { createDataHooks, createDetailCache } from './data.js'
 import { createPanelPlugin } from './plugin.js'
+import { createQuickControls } from './quick.js'
 import { loadPrimitives, createFallbackUI } from './compatibility.js'
 import { createSettingsPage } from './settings.js'
 
@@ -1662,6 +1663,7 @@ window.__ModuleLoader__.load({
       return h(P.IconDatabaseOutlineRegular ?? fallback.Icon, { size: typeof size === 'number' && size > 0 ? size : 16 })
     }
 
-    return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P))
+    const quick = P.Switch && createQuickControls(React, require, P.Switch, PanelIcon)
+    return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P), quick)
   },
 })

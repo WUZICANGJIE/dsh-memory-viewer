@@ -12,6 +12,7 @@
     pages: "/api/memory-viewer/pages",
     page: "/api/memory-viewer/page",
     instructions: "/api/memory-viewer/instructions",
+    workspacePolicy: "/api/memory-viewer/workspace-policy",
     settings: "/api/memory-viewer/settings",
     check: "/api/memory-viewer/check"
   };
@@ -241,6 +242,16 @@
   // src/client/locale.js
   var EN = {
     "entry.label": "Memory",
+    "quick.restart": "Restart DSH to apply the Hindsight change",
+    "quick.failed": "Hindsight switch failed. Check Plugins.",
+    "quick.locked": "Hindsight is read-only",
+    "quick.saving": "Switching Hindsight\u2026",
+    "quick.allowed": "Hindsight is enabled for this workspace",
+    "quick.excluded": "Hindsight is disabled for this workspace",
+    "quick.label": "Hindsight global switch",
+    "quick.active": "Hindsight is on globally",
+    "quick.off": "Hindsight is off globally",
+    "quick.unknown": "Hindsight status unknown",
     "title": "Memory",
     "action.refresh": "Refresh",
     "action.retry": "Retry",
@@ -423,6 +434,16 @@
   };
   var ZH = {
     "entry.label": "\u8BB0\u5FC6",
+    "quick.restart": "\u8BF7\u91CD\u542F DSH \u4EE5\u5E94\u7528 Hindsight \u66F4\u6539",
+    "quick.failed": "Hindsight \u5207\u6362\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u63D2\u4EF6\u9875",
+    "quick.locked": "Hindsight \u53EA\u8BFB\uFF0C\u65E0\u6743\u5207\u6362",
+    "quick.saving": "\u6B63\u5728\u5207\u6362 Hindsight\u2026",
+    "quick.allowed": "\u6B64\u5DE5\u4F5C\u533A\u5DF2\u5F00\u542F Hindsight",
+    "quick.excluded": "\u6B64\u5DE5\u4F5C\u533A\u5DF2\u7981\u7528 Hindsight",
+    "quick.label": "Hindsight \u603B\u5F00\u5173",
+    "quick.active": "Hindsight \u5DF2\u5168\u5C40\u5F00\u542F",
+    "quick.off": "Hindsight \u5DF2\u5168\u5C40\u5173\u95ED",
+    "quick.unknown": "Hindsight \u72B6\u6001\u672A\u77E5",
     "title": "\u8BB0\u5FC6",
     "action.refresh": "\u5237\u65B0",
     "action.retry": "\u91CD\u8BD5",
@@ -1309,6 +1330,15 @@ ${description}`)) onConfirm();
 
   // src/client/styles.css
   var styles_default = `
+/* Leave the host's absolute Unpin target clear. */
+.hv-quickSwitch{display:inline-flex;align-items:center;margin-right:32px}
+.hv-workspaceMemory{display:inline-flex;position:relative;flex:none;color:var(--dsw-alias-label-tertiary)}
+.hv-quickSwitch [role=switch][aria-checked=true]:not(:disabled){background-color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
+.hv-workspaceMemory[data-enabled=true]{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
+.hv-workspaceMemory[data-enabled=unknown]::after{content:"?";position:absolute;right:-3px;bottom:-2px;font:bold 10px/1 sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
+.hv-workspaceMemory[data-enabled=false]::after{content:"";position:absolute;inset:50% -1px auto;border-top:1.5px solid currentColor;transform:rotate(-45deg)}
+.hv-workspaceMemory>*{pointer-events:none}
+
 .hv-root{position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6}
 .hv-root :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 .hv-pane{container:hv/inline-size;position:absolute;inset:0;display:flex;min-width:0;min-height:0}
@@ -1519,7 +1549,7 @@ ${description}`)) onConfirm();
       }
     };
   }
-  function createPanelPlugin(React, Icon, Page, SettingsPage = null) {
+  function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick = null) {
     const h = React.createElement;
     return {
       inject: ["slots", "locale"],
@@ -1558,6 +1588,7 @@ ${description}`)) onConfirm();
         ctx.effect(() => () => {
           for (const dispose of disposers.splice(0)) dispose();
         }, "memory-viewer: panel registration");
+        quick?.(ctx, t);
         if (SettingsPage === null || typeof ctx.inject !== "function") return;
         ctx.inject(["slots", "configForms", "connection", "remote", "remote.credentials", "layout"], (child) => {
           const memory = createDraftMemory();
@@ -1615,6 +1646,195 @@ ${description}`)) onConfirm();
           }, "memory-viewer: settings pages");
         });
       }
+    };
+  }
+
+  // src/client/quick.js
+  var BUNDLE = "@vectorize-io/hindsight-coding-agents";
+  var MODULE = `${BUNDLE}/dsh`;
+  async function readStatus(manager) {
+    const [bundles, plugins] = await Promise.all([manager.listBundles({ names: [BUNDLE] }), manager.listPlugins()]);
+    if (!bundles.ok || !plugins.ok) return null;
+    const bundle = bundles.value.find((item) => item.name === BUNDLE);
+    if (!bundle || bundle.availability === "missing") return null;
+    const row = bundle.rows.find((item) => item.moduleName === MODULE);
+    if (!row) return null;
+    const live = plugins.value.find((item) => item.moduleName === MODULE);
+    const active = live && live.entryId === row.entryId && live.enabled && live.fiberPhase === "active";
+    let status = "unknown";
+    if (!bundle.error && bundle.enabled === true && active) status = "active";
+    if (!bundle.error && bundle.enabled === false && (!live || !live.enabled)) status = "off";
+    const locked = !!bundle.readOnlyReason || typeof manager.setBundleEnabled !== "function";
+    return { enabled: bundle.enabled, status, locked, busy: false, failed: false };
+  }
+  function quickStore(ctx) {
+    const manager = ctx.remote.pluginManager;
+    const generation = ctx.connection.generation;
+    const listeners = /* @__PURE__ */ new Set();
+    let state = null;
+    let revision = 0;
+    function publish(next) {
+      state = next;
+      for (const notify of listeners) notify();
+    }
+    async function refresh() {
+      if (state?.busy || !generation.getSnapshot()) return;
+      const request = ++revision;
+      const next = await readStatus(manager).catch(() => null);
+      if (request !== revision) return;
+      if (next && state?.status === "restart") next.status = "restart";
+      publish(next);
+    }
+    function reset() {
+      revision++;
+      publish(null);
+      void refresh();
+    }
+    async function change(enabled) {
+      if (!state || state.busy || state.locked || enabled === state.enabled) return;
+      if (state.status !== "active" && state.status !== "off") return;
+      const previous = state;
+      const request = ++revision;
+      publish({ ...state, busy: true });
+      let application;
+      try {
+        const result = await manager.setBundleEnabled(BUNDLE, enabled);
+        if (result.ok) application = result.value.application;
+      } catch {
+      }
+      if (request !== revision) return;
+      const next = await readStatus(manager).catch(() => ({ ...previous, status: "unknown" }));
+      if (request !== revision) return;
+      if (next) {
+        if (application === "restart-required") next.status = "restart";
+        else next.failed = application !== "applied" || next.status !== (enabled ? "active" : "off");
+      }
+      publish(next);
+    }
+    const unsubscribe = generation.subscribe(reset);
+    const off = ctx.remote.$on("plugin-manager/changed", refresh);
+    void refresh();
+    return {
+      change,
+      getSnapshot: () => state,
+      subscribe(listener) {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      dispose() {
+        revision++;
+        unsubscribe();
+        off();
+        listeners.clear();
+        state = null;
+      }
+    };
+  }
+  function attachBadge(marker) {
+    const options = marker?.closest('[data-slot="conversation.hero.options"]');
+    const row = options?.parentElement?.parentElement;
+    const picker = row?.querySelector(':scope > [data-slot="conversation.hero.workspace"]');
+    const chip = picker?.previousElementSibling;
+    if (!chip?.matches('button[aria-haspopup="menu"][aria-expanded]') || chip.children.length !== 3 || !chip.lastElementChild?.matches("svg + span + svg")) return null;
+    const badge = document.createElement("span");
+    badge.className = "hv-workspaceMemory";
+    badge.setAttribute("role", "img");
+    chip.insertBefore(badge, chip.lastElementChild);
+    return badge;
+  }
+  function createQuickControls(React, resolve, Switch, Icon) {
+    let createPortal;
+    try {
+      createPortal = resolve("react-dom")?.createPortal;
+    } catch {
+      return null;
+    }
+    if (typeof createPortal !== "function") return null;
+    const portal = createPortal;
+    const h = React.createElement;
+    const { useApi } = createDataHooks(React);
+    function install(child, t) {
+      const store = quickStore(child);
+      const useStatus = () => React.useSyncExternalStore(store.subscribe, store.getSnapshot);
+      function Trailing({ wide, useRemoteAccess }) {
+        const allowed = useRemoteAccess("pluginManager/setBundleEnabled");
+        const state = useStatus();
+        const marker = React.useRef(
+          /** @type {HTMLSpanElement | null} */
+          null
+        );
+        const [row, setRow] = React.useState(
+          /** @type {Element | null} */
+          null
+        );
+        React.useLayoutEffect(() => {
+          const button = marker.current?.closest("nav > div > button[aria-describedby]");
+          setRow(button?.parentElement ?? null);
+        }, [wide]);
+        if (!wide) return null;
+        const anchor = h("span", { hidden: true, ref: marker });
+        if (!row || !state) return anchor;
+        const locked = !allowed || state.locked;
+        const reason = state.busy ? "saving" : state.failed ? "failed" : locked ? "locked" : state.status;
+        const control = h(Switch, {
+          checked: state.enabled,
+          disabled: locked || state.busy || state.status === "restart" || state.status === "unknown",
+          label: t("quick.label"),
+          title: t(`quick.${reason}`),
+          onChange: store.change
+        });
+        return h(React.Fragment, null, anchor, portal(
+          h("span", { className: "hv-quickSwitch", onClick: (event) => event.stopPropagation() }, control),
+          row
+        ));
+      }
+      function Hero({ sessionId, useWorkspaces }) {
+        const state = useStatus();
+        const marker = React.useRef(
+          /** @type {HTMLSpanElement | null} */
+          null
+        );
+        const [badge, setBadge] = React.useState(
+          /** @type {HTMLElement | null} */
+          null
+        );
+        const workspaceId = useWorkspaces((snapshot) => snapshot.items.find((item) => item.sessionIds.includes(sessionId))?.workspaceId);
+        const visible = !!state && !!workspaceId;
+        React.useLayoutEffect(() => {
+          const node = visible ? attachBadge(marker.current) : null;
+          setBadge(node);
+          return () => node?.remove();
+        }, [visible]);
+        const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload: workspaceId });
+        const rows = result.current && !result.loading ? result.data?.workspaces : null;
+        let status = state?.status ?? "unknown";
+        if (status === "active") {
+          const enabled = Array.isArray(rows) ? rows.find((item) => item?.workspaceId === workspaceId)?.enabled : null;
+          status = enabled === true ? "allowed" : enabled === false ? "excluded" : "unknown";
+        }
+        const description = t(`quick.${status}`);
+        React.useLayoutEffect(() => {
+          if (!badge) return;
+          badge.title = description;
+          badge.setAttribute("aria-label", description);
+          badge.dataset.enabled = status === "allowed" ? "true" : status === "excluded" || status === "off" ? "false" : "unknown";
+        }, [badge, status, description]);
+        return h(React.Fragment, null, h("span", { hidden: true, ref: marker }), badge && portal(h(Icon, { size: 15 }), badge));
+      }
+      const hero = child.slots.inject("conversation.hero.options", () => child.slots.register({ name: "conversation.hero.options", id: "memory-viewer" }, (props) => typeof props.useWorkspaces === "function" && props.sessionId ? h(Hero, props) : null));
+      const sidebar = child.slots.inject("sidebar.panellist.trailing", () => child.slots.register({ name: "sidebar.panellist.trailing", id: "memory-viewer" }, Trailing));
+      return () => {
+        hero();
+        sidebar();
+        store.dispose();
+      };
+    }
+    return (ctx, t) => {
+      ctx.inject?.(["slots", "connection", "remote", "remote.pluginManager", "remoteAccess"], (child) => {
+        child.remoteAccess.whenAccess("pluginManager/listBundles", () => install(child, t));
+      });
     };
   }
 
@@ -3000,7 +3220,8 @@ ${description}`)) onConfirm();
       function PanelIcon({ size }) {
         return h(P.IconDatabaseOutlineRegular ?? fallback.Icon, { size: typeof size === "number" && size > 0 ? size : 16 });
       }
-      return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P));
+      const quick = P.Switch && createQuickControls(React, require2, P.Switch, PanelIcon);
+      return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P), quick);
     }
   });
 })();

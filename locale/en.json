@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Memory Viewer",
-    "description": "Browse Hindsight memories, documents, pages and agent instructions in read-only mode."
+    "description": "Browse Hindsight memories, documents, pages and agent instructions, and toggle the Hindsight integration."
   }
 }

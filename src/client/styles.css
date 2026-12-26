@@ -1,4 +1,13 @@
 
+/* Leave the host's absolute Unpin target clear. */
+.hv-quickSwitch{display:inline-flex;align-items:center;margin-right:32px}
+.hv-workspaceMemory{display:inline-flex;position:relative;flex:none;color:var(--dsw-alias-label-tertiary)}
+.hv-quickSwitch [role=switch][aria-checked=true]:not(:disabled){background-color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
+.hv-workspaceMemory[data-enabled=true]{color:var(--dsw-alias-state-business-primary,var(--dsw-alias-brand-primary))}
+.hv-workspaceMemory[data-enabled=unknown]::after{content:"?";position:absolute;right:-3px;bottom:-2px;font:bold 10px/1 sans-serif;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary)}
+.hv-workspaceMemory[data-enabled=false]::after{content:"";position:absolute;inset:50% -1px auto;border-top:1.5px solid currentColor;transform:rotate(-45deg)}
+.hv-workspaceMemory>*{pointer-events:none}
+
 .hv-root{position:relative;width:100%;height:100%;min-width:0;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.6}
 .hv-root :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 .hv-pane{container:hv/inline-size;position:absolute;inset:0;display:flex;min-width:0;min-height:0}

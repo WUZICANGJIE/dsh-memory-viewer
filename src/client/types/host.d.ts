@@ -45,7 +45,6 @@ export interface SettingsServices {
   configForms: { get(namespace: string): import('./settings.js').ConfigForm }
   connection: { generation: { getSnapshot(): Generation; subscribe(listener: () => void): Dispose } }
   remote: { credentials: { set(ref: string, value: string): Promise<{ ok: boolean }>; unset(ref: string): Promise<{ ok: boolean }> } }
-  layout: { selectPanel(id: string): void }
 }
 export type CreatePortal = (children: ReactNode, target: Element) => ReactNode
 export type PanelSwitch = UIComponent<{ useRemoteAccess: (action: string) => boolean }>
@@ -64,6 +63,7 @@ export interface QuickServices {
   remoteAccess: { whenAccess(action: string, callback: () => Dispose): Dispose }
 }
 export interface ClientContext {
+  get?(name: 'pluginNavigation'): { openBundle(packageName: string): void } | undefined
   effect(callback: () => Dispose | void, label?: string): void
   locale: {
     register(namespace: string, dictionaries: Record<string, Record<string, string>>): Dispose

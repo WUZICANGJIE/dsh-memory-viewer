@@ -18,7 +18,7 @@ Restart DSH and reload the page.
 
 ## Get started
 
-1. Open **Plugins → Memory Viewer → Settings**. Set the Hindsight URL, API token and default bank if needed. Click **Save and test**.
+1. Open **Plugins → Memory Viewer → Settings** or click the gear in the **Memory** panel. Older DSH versions show the form directly on the plugin details page. Set the Hindsight URL, API token and default bank if needed. Click **Save and test**.
 2. Open **Memory** in the sidebar and select a record. You can also read workspace files such as `AGENTS.md` under **Instructions** without connecting to Hindsight.
 
 ## What do the switch and icon mean?

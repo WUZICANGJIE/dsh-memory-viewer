@@ -355,9 +355,7 @@
     "detail.modified": "Modified",
     "action.settings": "Settings",
     "action.openSettings": "Open settings",
-    "settings.sectionLabel": "Memory viewer",
-    "settings.title": "Memory viewer settings",
-    "settings.back": "Back to memory viewer",
+    "settings.path": "Plugins \u2192 Memory Viewer \u2192 Settings",
     "settings.connecting": "Connecting\u2026",
     "settings.loading": "Loading settings\u2026",
     "settings.loadError": "Could not load settings.",
@@ -547,9 +545,7 @@
     "detail.modified": "\u4FEE\u6539\u65F6\u95F4",
     "action.settings": "\u8BBE\u7F6E",
     "action.openSettings": "\u6253\u5F00\u8BBE\u7F6E",
-    "settings.sectionLabel": "\u8BB0\u5FC6\u67E5\u770B\u5668",
-    "settings.title": "\u8BB0\u5FC6\u67E5\u770B\u5668\u8BBE\u7F6E",
-    "settings.back": "\u8FD4\u56DE\u8BB0\u5FC6\u67E5\u770B\u5668",
+    "settings.path": "\u63D2\u4EF6 \u2192 \u8BB0\u5FC6\u67E5\u770B\u5668 \u2192 \u8BBE\u7F6E",
     "settings.connecting": "\u6B63\u5728\u8FDE\u63A5\u2026",
     "settings.loading": "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026",
     "settings.loadError": "\u65E0\u6CD5\u8BFB\u53D6\u8BBE\u7F6E\u3002",
@@ -727,13 +723,13 @@
   function createSettingsPage(React, P) {
     const h = React.createElement;
     const { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, useId, useCallback } = React;
-    function Editor({ t, info, form, credentials, memory, memoryKey, namespace, current, reloadInfo, onBack, standalone }) {
+    function Editor({ t, info, form, credentials, memory, namespace, current, reloadInfo }) {
       const subscribe = useCallback((listener) => form.subscribe(listener), [form]);
       const getSnapshot = useCallback(() => form.getSnapshot(), [form]);
       const snapshot = useSyncExternalStore(subscribe, getSnapshot);
       const [restored] = useState(() => (
         /** @type {EditorState | undefined} */
-        memory?.get(memoryKey)
+        memory?.get(namespace)
       ));
       const [editor, setEditor] = useState(
         /** @returns {EditorState} */
@@ -776,8 +772,8 @@
       const update = (value) => {
         editorRef.current = value;
         if (memory !== null && current()) {
-          if (isDirty(value)) memory.set(memoryKey, value);
-          else memory.delete(memoryKey);
+          if (isDirty(value)) memory.set(namespace, value);
+          else memory.delete(namespace);
         }
         if (alive.current) setEditor(value);
       };
@@ -1050,21 +1046,7 @@
       };
       return h(
         "section",
-        { ref: section, className: `hv-settings${standalone ? " hv-settings-page" : ""}`, "data-memory-viewer-settings": true },
-        standalone || onBack ? h(
-          "div",
-          { className: "hv-settings-heading" },
-          onBack ? h(P.Button, {
-            type: "button",
-            variant: "ghost",
-            className: "hv-settings-back",
-            title: t("settings.back"),
-            "aria-label": t("settings.back"),
-            disabled: busy === "save",
-            onClick: () => dirty ? setConfirm("back") : onBack()
-          }, P.IconChevronLeftOutlineRegular ? h(P.IconChevronLeftOutlineRegular, { size: 20, "aria-hidden": true }) : "\u2039") : null,
-          h(standalone ? "h1" : "h2", null, t("settings.title"))
-        ) : null,
+        { ref: section, className: "hv-settings", "data-memory-viewer-settings": true },
         h(
           "form",
           { noValidate: true, onSubmit: save, className: "hv-settings-form" },
@@ -1200,10 +1182,8 @@
             setConfirm("");
           },
           onConfirm: () => {
-            const kind = confirm;
-            if (kind === "removeToken") return removeToken();
+            if (confirm === "removeToken") return removeToken();
             reset();
-            if (kind === "back" && onBack) onBack();
           }
         })
       );
@@ -1221,7 +1201,7 @@
         };
       }, [pending]);
       if (pending) {
-        return h("div", { className: `hv-settings${props.standalone ? " hv-settings-page" : ""}`, role: "status" }, h("p", null, props.t("settings.saving")));
+        return h("div", { className: "hv-settings", role: "status" }, h("p", null, props.t("settings.saving")));
       }
       return h(Editor, props);
     }
@@ -1253,7 +1233,7 @@ ${description}`)) onConfirm();
         )
       });
     }
-    return function SettingsPage({ t, forms, credentials, memory, surface, current = () => true, onBack, standalone = false }) {
+    return function SettingsPage({ t, forms, credentials, memory, current = () => true }) {
       const [state, setState] = useState(
         /** @type {{info?: SettingsInfo, error?: boolean}} */
         {}
@@ -1300,13 +1280,12 @@ ${description}`)) onConfirm();
       if (!state.info) {
         return h(
           "div",
-          { className: `hv-settings${standalone ? " hv-settings-page" : ""}`, role: state.error ? "alert" : "status" },
+          { className: "hv-settings", role: state.error ? "alert" : "status" },
           h("p", null, t(state.error ? "settings.loadError" : "settings.loading")),
           h(
             "div",
             { className: "hv-settings-noticeActions" },
-            state.error ? h(P.Button, { type: "button", variant: "outline", onClick: () => setAttempt((n) => n + 1) }, t("action.retry")) : null,
-            onBack ? h(P.Button, { type: "button", variant: "ghost", onClick: onBack }, t("settings.back")) : null
+            state.error ? h(P.Button, { type: "button", variant: "outline", onClick: () => setAttempt((n) => n + 1) }, t("action.retry")) : null
           )
         );
       }
@@ -1318,12 +1297,9 @@ ${description}`)) onConfirm();
         form: forms.get(namespace),
         credentials,
         memory,
-        memoryKey: `${surface}:${namespace}`,
         namespace,
         current,
-        reloadInfo,
-        onBack,
-        standalone
+        reloadInfo
       });
     };
   }
@@ -1468,19 +1444,13 @@ ${description}`)) onConfirm();
 
 /* Settings: the built-in plugin forms' flat groups, shared Input/Tag/Button,
    no field separators, one primary "Save and test" action. */
-.hv-settings{box-sizing:border-box;width:100%;max-width:720px;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
-.hv-settings-page{max-width:816px;height:100%;margin:0 auto;padding:28px clamp(24px,4vw,48px) 0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base)}
-[data-platform=darwin] .hv-settings-page{padding-top:calc(28px + var(--dsh-frame-top-clearance,0px))}
+.hv-settings{box-sizing:border-box;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
 .hv-settings :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 /* The shared Input frame draws the focus state; the inner input adds none. */
 .hv-settings .hv-settings-input input:focus-visible{outline:none}
-.hv-settings-heading{display:flex;flex:none;align-items:center;gap:8px;padding-bottom:24px}
-.hv-settings h1,.hv-settings h2{margin:0;font-size:20px;font-weight:500;line-height:28px}
 .hv-settings h3{margin:0;font-size:14px;font-weight:500;line-height:22px}
-.hv-settings-back{flex:none;width:32px;height:32px;margin-left:-8px;padding:0}
 .hv-settings-form{display:flex;flex:1;flex-direction:column;min-height:0}
 .hv-settings-body{display:flex;flex-direction:column;gap:24px;min-width:0}
-.hv-settings-page .hv-settings-body{flex:0 1 auto;min-height:0;overflow-y:auto}
 .hv-settings-group{min-width:0}
 .hv-settings details{padding-top:6px}
 .hv-settings summary{box-sizing:border-box;width:fit-content;min-height:30px;padding:6px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;cursor:pointer}
@@ -1515,10 +1485,7 @@ ${description}`)) onConfirm();
 .hv-settings-dirty{color:var(--dsw-alias-label-secondary);font-size:12px}
 .hv-settings-confirm{max-width:440px}
 @media (max-width:767px){
-  .hv-settings-page{padding:16px 20px 0}
-  .hv-settings-heading{padding-bottom:20px}
   .hv-settings button:not(.hv-settings-link),.hv-settings-input,.hv-settings summary,.hv-settings-confirm button{min-height:44px}
-  .hv-settings-back{width:44px}
   .hv-settings-actions{grid-template-columns:auto minmax(0,1fr)}
   .hv-settings-discard{grid-column:1/-1;justify-self:end}
 }
@@ -1527,7 +1494,6 @@ ${description}`)) onConfirm();
   // src/client/plugin.js
   var NS = "dsh-memory-viewer";
   var PANEL_ID = "memory-viewer";
-  var SETTINGS_PANEL_ID = "memory-viewer-settings";
   var PACKAGE_NAME = "dsh-memory-viewer";
   function createLink(initial) {
     let value = initial;
@@ -1601,7 +1567,7 @@ ${description}`)) onConfirm();
         }, "memory-viewer: panel registration");
         quick?.(ctx, t, control.set);
         if (SettingsPage === null || typeof ctx.inject !== "function") return;
-        ctx.inject(["slots", "configForms", "connection", "remote", "remote.credentials", "layout"], (child) => {
+        ctx.inject(["slots", "configForms", "connection", "remote", "remote.credentials"], (child) => {
           const memory = createDraftMemory();
           child.effect(() => {
             const warn = (event) => {
@@ -1623,7 +1589,7 @@ ${description}`)) onConfirm();
             if (!result?.ok) throw new Error("The credential was not saved.");
           };
           const credentials = { set: (ref, value) => writeCredential(ref, value), unset: (ref) => writeCredential(ref, null) };
-          function Settings({ standalone = false, surface = "native" }) {
+          function Settings() {
             const generation = React.useSyncExternalStore(
               React.useCallback((listener) => child.connection.generation.subscribe(listener), []),
               React.useCallback(() => child.connection.generation.getSnapshot(), [])
@@ -1636,25 +1602,29 @@ ${description}`)) onConfirm();
               forms: child.configForms,
               credentials,
               memory,
-              surface,
-              current,
-              standalone,
-              onBack: standalone ? () => child.layout.selectPanel(PANEL_ID) : void 0
+              current
             });
           }
-          const registrations = [
-            child.slots.inject("main", () => child.slots.register({ name: "main", key: SETTINGS_PANEL_ID }, () => h(Settings, { standalone: true, surface: "panel" }))),
-            child.slots.inject("settings.section", () => child.slots.register({ name: "settings.section", id: PANEL_ID, order: 80, label: () => t("settings.sectionLabel") }, () => h(Settings, { surface: "native" }))),
-            child.slots.inject("settings.section.icon", () => child.slots.register({ name: "settings.section.icon", id: PANEL_ID }, Icon)),
-            child.slots.inject("plugins.bundle.config", () => child.slots.register({ name: "plugins.bundle.config", key: PACKAGE_NAME }, () => h(Settings, { surface: "plugins" })))
-          ];
+          const dispose = child.slots.inject(
+            "plugins.bundle.config",
+            () => child.slots.register({ name: "plugins.bundle.config", key: PACKAGE_NAME }, Settings)
+          );
           child.effect(() => {
-            settings.set(() => child.layout.selectPanel(SETTINGS_PANEL_ID));
+            settings.set(() => {
+              try {
+                const navigation = child.get?.("pluginNavigation");
+                if (typeof navigation?.openBundle !== "function") return false;
+                navigation.openBundle(PACKAGE_NAME);
+                return true;
+              } catch {
+                return false;
+              }
+            });
             return () => {
               settings.set(null);
-              for (const dispose of registrations.splice(0)) dispose();
+              dispose();
             };
-          }, "memory-viewer: settings pages");
+          }, "memory-viewer: bundle settings");
         });
       }
     };
@@ -2952,7 +2922,7 @@ ${description}`)) onConfirm();
       }
       const PageHeader = memo(
         /** @param {import('./types/ui.js').HeaderProps} props */
-        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
+        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
           const tabListId = React.useId();
           const tabItems = useMemo(() => {
             const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
@@ -3022,6 +2992,7 @@ ${description}`)) onConfirm();
                 onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: "settings", label: t("action.settings"), onClick: onSettings }) : null
               )
             ),
+            showSettingsPath ? h("div", { className: "hv-notice", role: "status" }, t("settings.path")) : null,
             (bankTab ? errors : []).map((message) => h("div", { key: message, className: "hv-notice hv-notice-error", role: "alert" }, t("state.error", { message }))),
             h(
               "div",
@@ -3054,7 +3025,12 @@ ${description}`)) onConfirm();
           ),
           [hostT, localeKey]
         );
-        const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get);
+        const navigate = React.useSyncExternalStore(settings.subscribe, settings.get);
+        const [showSettingsPath, setShowSettingsPath] = useState(false);
+        const openSettings = useMemo(() => navigate && (() => {
+          if (navigate()) setShowSettingsPath(false);
+          else setShowSettingsPath((visible) => !visible);
+        }), [navigate]);
         const panelPrefix = React.useId();
         const [bank, setBank] = useState(readStoredBank);
         const [tab, setTab] = useState("memories");
@@ -3191,6 +3167,7 @@ ${description}`)) onConfirm();
               onBank: chooseBank,
               onRefresh: refresh,
               onSettings: openSettings,
+              showSettingsPath,
               instructions: headerInstructions,
               onDirectory: setDirectory,
               t
@@ -3200,7 +3177,7 @@ ${description}`)) onConfirm();
               inactive: h(PageHeader, { ...props, quickSwitch: null })
             };
           },
-          [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t]
+          [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t]
         );
         const renderTab = (id) => {
           const active = tab === id;

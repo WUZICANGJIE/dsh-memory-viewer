@@ -38,6 +38,7 @@ export interface HeaderProps {
   onBank: (bank: string) => void
   onRefresh: () => void
   onSettings: (() => void) | null
+  showSettingsPath: boolean
   instructions: HeaderInstructionsSummary | null
   onDirectory: (cwd: string) => void
   t: Translate

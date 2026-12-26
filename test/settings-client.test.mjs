@@ -68,7 +68,7 @@ class FakeGeneration {
   }
 }
 
-async function mountSettings({ value = {}, base, holdCredentials = false, holdChecks = false, hostLags = false, writable, check = { ok: true, apiUrl: 'http://row.test', bankId: 'default', banks: ['default', 'work'], total: 2, bankFound: true }, setResult = { ok: true } } = {}) {
+async function mountSettings({ navigation, locale = 'en', value = {}, base, holdCredentials = false, holdChecks = false, hostLags = false, writable, check = { ok: true, apiUrl: 'http://row.test', bankId: 'default', banks: ['default', 'work'], total: 2, bankFound: true }, setResult = { ok: true } } = {}) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
   globalThis.window = dom.window
   globalThis.document = dom.window.document
@@ -87,6 +87,7 @@ async function mountSettings({ value = {}, base, holdCredentials = false, holdCh
     const url = new URL(input)
     requests.push(url)
     const route = url.pathname.split('/').at(-1)
+    if (route === 'banks') return { ok: false, status: 502, json: async () => ({ error: 'cannot reach Hindsight' }) }
     // A lagging Host keeps serving what it had before any save.
     const values = hostLags ? initial : form.getSnapshot().value
     if (route === 'settings') return { ok: true, status: 200, json: async () => ({
@@ -111,12 +112,13 @@ async function mountSettings({ value = {}, base, holdCredentials = false, holdCh
   const disposers = []
   const selected = []
   const ctx = {
+    get: (name) => name === 'pluginNavigation' ? navigation : undefined,
     effect: (fn) => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
-    locale: { register: (_ns, value) => { dictionaries = value; return () => {} }, bind: () => (key, params) => (dictionaries.en[key] ?? key).replace(/\{(\w+)\}/g, (match, name) => params?.[name] ?? match) },
+    locale: { register: (_ns, value) => { dictionaries = value; return () => {} }, bind: () => (key, params) => (dictionaries[locale][key] ?? key).replace(/\{(\w+)\}/g, (match, name) => params?.[name] ?? match) },
     slots: { inject: (_name, callback) => callback(), register: (registration, component) => { registrations.push({ registration, component }); return () => {} } },
   }
   ctx.inject = (services, callback) => {
-    assert.equal(JSON.stringify(services), JSON.stringify(['slots', 'configForms', 'connection', 'remote', 'remote.credentials', 'layout']))
+    assert.equal(JSON.stringify(services), JSON.stringify(['slots', 'configForms', 'connection', 'remote', 'remote.credentials']))
     callback({
       ...ctx,
       configForms: { get: (namespace) => { assert.equal(namespace, 'memory-viewer'); return form } },
@@ -141,8 +143,8 @@ async function mountSettings({ value = {}, base, holdCredentials = false, holdCh
   const find = (name, key) => registrations.find((entry) => entry.registration.name === name && (entry.registration.key ?? entry.registration.id) === key)
   const root = createRoot(document.querySelector('main'))
   cleanups.push(async () => { await act(() => root.unmount()); for (const dispose of disposers.reverse()) dispose(); dom.window.close() })
-  const page = find('main', 'memory-viewer-settings')
-  assert.ok(page, 'standalone settings page is registered')
+  const page = find('plugins.bundle.config', 'dsh-memory-viewer')
+  assert.ok(page, 'the plugin bundle owns the settings form')
   await act(async () => { root.render(h(page.component)) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
   const field = (name) => document.querySelector(`[data-field="${name}"]`)
@@ -150,11 +152,12 @@ async function mountSettings({ value = {}, base, holdCredentials = false, holdCh
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
   return {
     dom, form, requests, credentialWrites, registrations, find, field, button, selected, held, heldChecks, settle,
+    async viewer() { await act(async () => { root.render(h(find('main', 'memory-viewer').component)) }); await settle() },
     async releaseCheck() { await act(async () => { heldChecks.shift()() }); await settle() },
     async close() { await act(async () => { root.render(null) }) },
-    /** All three surfaces at once, as when the panel and DSH Settings are both open. */
+    /** Stress concurrent writes with multiple mounts of the same bundle editor. */
     async openAll() {
-      const surfaces = [page, find('settings.section', 'memory-viewer'), find('plugins.bundle.config', 'dsh-memory-viewer')]
+      const surfaces = [page, page, page]
       await act(async () => { root.render(h(React.Fragment, null, surfaces.map((entry, i) => h('div', { key: i, 'data-surface': i }, h(entry.component))))) })
       await settle()
     },
@@ -200,18 +203,64 @@ async function mountSettings({ value = {}, base, holdCredentials = false, holdCh
   }
 }
 
-test('settings register in DSH Settings, the Plugins page and beside the viewer', async () => {
+test('the toolbar and bank error both open the plugin bundle through host navigation', async () => {
+  const opened = []
+  const page = await mountSettings({ navigation: { openBundle: name => opened.push(name) } })
+  await page.viewer()
+  await page.click('Settings')
+  await page.click('Open settings')
+  assert.deepEqual(opened, ['dsh-memory-viewer', 'dsh-memory-viewer'])
+  assert.deepEqual(page.selected, [])
+  assert.ok(page.button('Retry'))
+})
+
+for (const [locale, action, path] of [
+  ['en', 'Settings', 'Plugins → Memory Viewer → Settings'],
+  ['zh', '打开设置', '插件 → 记忆查看器 → 设置'],
+]) {
+  test(`without plugin navigation ${action} shows the ${locale} path in the viewer`, async () => {
+    const page = await mountSettings({ locale })
+    await page.viewer()
+    await page.click(action)
+    assert.ok(page.text().includes(path))
+    assert.deepEqual(page.selected, [])
+    assert.ok(!page.field('token'))
+  })
+}
+
+test('if a navigation attempt fails, bank recovery still gives directions and can be retried', async () => {
+  const navigation = { openBundle() { throw new Error('navigation unavailable') } }
+  const page = await mountSettings({ navigation })
+  await page.viewer()
+  await page.click('Open settings')
+  assert.match(page.text(), /Plugins → Memory Viewer → Settings/)
+  const opened = []
+  navigation.openBundle = name => opened.push(name)
+  await page.click('Open settings')
+  assert.deepEqual(opened, ['dsh-memory-viewer'])
+  assert.doesNotMatch(page.text(), /Plugins → Memory Viewer → Settings/)
+})
+
+test('only the plugin bundle supplies settings, alongside the unchanged viewer entry and panel', async () => {
   const page = await mountSettings()
-  assert.ok(page.find('settings.section', 'memory-viewer'))
-  assert.equal(page.find('settings.section', 'memory-viewer').registration.label(), 'Memory viewer')
-  assert.ok(page.find('settings.section.icon', 'memory-viewer'))
-  assert.ok(page.find('plugins.bundle.config', 'dsh-memory-viewer'))
+  assert.deepEqual(page.registrations.map(({ registration: { name, id, key } }) => [name, id ?? key]), [
+    ['sidebar.panellist', 'memory-viewer'],
+    ['main', 'memory-viewer'],
+    ['plugins.bundle.config', 'dsh-memory-viewer'],
+  ])
   assert.equal(page.field('apiUrl').placeholder, 'http://file.test')
   assert.match(page.text(), /Leave blank to use http:\/\/file\.test from coding-agent\.json\./)
   assert.match(page.text(), /then ~\/\.hindsight\/coding-agent\.json, the file the memory engine reads/)
   assert.match(page.text(), /Saved in DSH/)
-  await page.click('Back to memory viewer')
-  assert.deepEqual(page.selected, ['memory-viewer'])
+  assert.ok(!page.button('Back to memory viewer'))
+})
+
+test('the settings form spans the available plugin column without its own width cap', async () => {
+  const page = await mountSettings()
+  const form = page.dom.window.document.querySelector('[data-memory-viewer-settings]')
+  const style = page.dom.window.getComputedStyle(form)
+  assert.equal(style.width, '100%')
+  assert.ok(!style.maxWidth || style.maxWidth === 'none', `unexpected width cap: ${style.maxWidth}`)
 })
 
 test('save writes changed fields under the read revision, stores the token, then tests the saved connection', async () => {

@@ -1343,7 +1343,7 @@ window.__ModuleLoader__.load({
      * sections. A plain div, not <header>: skins animate `header:has([role=tablist])`
      * as the chat workspace header, and each tab page mounts its own heading.
      */
-    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
+    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
       const tabListId = React.useId()
       const tabItems = useMemo(() => {
         /** @param {string} id */
@@ -1425,6 +1425,7 @@ window.__ModuleLoader__.load({
             onSettings && P.IconSettingsOutlineRegular ? h(IconButton, { icon: 'settings', label: t('action.settings'), onClick: onSettings }) : null,
           ),
         ),
+        showSettingsPath ? h('div', { className: 'hv-notice', role: 'status' }, t('settings.path')) : null,
         (bankTab ? errors : []).map((message) => h('div', { key: message, className: 'hv-notice hv-notice-error', role: 'alert' }, t('state.error', { message }))),
         h(
           'div',
@@ -1454,7 +1455,7 @@ window.__ModuleLoader__.load({
     )
 
     /** The panel page: one kept-alive page per visited tab, sharing a heading.
-     * @param {{t: Translate, settings: {get(): (() => void) | null, subscribe(listener: () => void): () => void}, quickSwitch: ReactNode}} props
+     * @param {{t: Translate, settings: {get(): (() => boolean) | null, subscribe(listener: () => void): () => void}, quickSwitch: ReactNode}} props
      */
     function Viewer({ t: hostT, settings, quickSwitch }) {
       // Host `locale.bind()` returns a stable function across language switches.
@@ -1465,7 +1466,12 @@ window.__ModuleLoader__.load({
         () => /** @type {Translate} */ ((key, params) => hostT(key, params)),
         [hostT, localeKey],
       )
-      const openSettings = React.useSyncExternalStore(settings.subscribe, settings.get)
+      const navigate = React.useSyncExternalStore(settings.subscribe, settings.get)
+      const [showSettingsPath, setShowSettingsPath] = useState(false)
+      const openSettings = useMemo(() => navigate && (() => {
+        if (navigate()) setShowSettingsPath(false)
+        else setShowSettingsPath(visible => !visible)
+      }), [navigate])
       const panelPrefix = React.useId()
       const [bank, setBank] = useState(readStoredBank)
       const [tab, setTab] = useState('memories')
@@ -1609,6 +1615,7 @@ window.__ModuleLoader__.load({
             onBank: chooseBank,
             onRefresh: refresh,
             onSettings: openSettings,
+            showSettingsPath,
             instructions: headerInstructions,
             onDirectory: setDirectory,
             t,
@@ -1619,7 +1626,7 @@ window.__ModuleLoader__.load({
             inactive: h(PageHeader, { ...props, quickSwitch: null }),
           }
         },
-        [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, headerInstructions, t],
+        [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t],
       )
 
       const renderTab = (id) => {

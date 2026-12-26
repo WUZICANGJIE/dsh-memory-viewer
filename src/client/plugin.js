@@ -3,16 +3,15 @@ import { createDraftMemory } from './settings.js'
 import CSS from './styles.css'
 
 /** @typedef {import('./types/host.js').Translate} Translate */
-/** @typedef {() => void} OpenSettings */
+/** @typedef {() => boolean} OpenSettings */
 /**
  * @typedef {{t: Translate, forms: import('./types/host.js').SettingsServices['configForms'],
  *   credentials: import('./types/settings.js').CredentialWriter | null, memory: import('./types/settings.js').DraftMemory | null,
- *   surface: string, current?: () => boolean, onBack?: () => void, standalone?: boolean}} SettingsPageProps
+ *   current?: () => boolean}} SettingsPageProps
  */
 
 const NS = 'dsh-memory-viewer'
 const PANEL_ID = 'memory-viewer'
-const SETTINGS_PANEL_ID = 'memory-viewer-settings'
 const PACKAGE_NAME = 'dsh-memory-viewer'
 
 /**
@@ -100,7 +99,7 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick 
       // Settings ride optional services: a Host without them keeps the viewer
       // and simply offers no settings page.
       if (SettingsPage === null || typeof ctx.inject !== 'function') return
-      ctx.inject(['slots', 'configForms', 'connection', 'remote', 'remote.credentials', 'layout'], (child) => {
+      ctx.inject(['slots', 'configForms', 'connection', 'remote', 'remote.credentials'], (child) => {
         const memory = createDraftMemory()
         child.effect(() => {
           /** @param {BeforeUnloadEvent} event */
@@ -119,8 +118,7 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick 
         /** @type {import('./types/settings.js').CredentialWriter} */
         const credentials = { set: (ref, value) => writeCredential(ref, value), unset: (ref) => writeCredential(ref, null) }
 
-        /** @param {{standalone?: boolean, surface?: string}} props */
-        function Settings({ standalone = false, surface = 'native' }) {
+        function Settings() {
           const generation = React.useSyncExternalStore(
             React.useCallback((/** @type {() => void} */ listener) => child.connection.generation.subscribe(listener), []),
             React.useCallback(() => child.connection.generation.getSnapshot(), []),
@@ -128,24 +126,30 @@ export function createPanelPlugin(React, Icon, Page, SettingsPage = null, quick 
           const current = React.useCallback(() => !!generation && child.connection.generation.getSnapshot() === generation, [generation])
           if (!generation || SettingsPage === null) return h('div', { className: 'hv-settings', role: 'status' }, h('p', null, t('settings.connecting')))
           return h(SettingsPage, {
-            key: String(generation.id), t, forms: child.configForms, credentials, memory, surface, current, standalone,
-            onBack: standalone ? () => child.layout.selectPanel(PANEL_ID) : undefined,
+            key: String(generation.id), t, forms: child.configForms, credentials, memory, current,
           })
         }
 
-        const registrations = [
-          child.slots.inject('main', () => child.slots.register({ name: 'main', key: SETTINGS_PANEL_ID }, () => h(Settings, { standalone: true, surface: 'panel' }))),
-          child.slots.inject('settings.section', () => child.slots.register({ name: 'settings.section', id: PANEL_ID, order: 80, label: () => t('settings.sectionLabel') }, () => h(Settings, { surface: 'native' }))),
-          child.slots.inject('settings.section.icon', () => child.slots.register({ name: 'settings.section.icon', id: PANEL_ID }, Icon)),
-          child.slots.inject('plugins.bundle.config', () => child.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME }, () => h(Settings, { surface: 'plugins' }))),
-        ]
+        const dispose = child.slots.inject('plugins.bundle.config', () =>
+          child.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME }, Settings),
+        )
         child.effect(() => {
-          settings.set(() => child.layout.selectPanel(SETTINGS_PANEL_ID))
+          settings.set(() => {
+            // Navigation follows the current peer's access and can disappear on reconnect.
+            try {
+              const navigation = child.get?.('pluginNavigation')
+              if (typeof navigation?.openBundle !== 'function') return false
+              navigation.openBundle(PACKAGE_NAME)
+              return true
+            } catch {
+              return false
+            }
+          })
           return () => {
             settings.set(null)
-            for (const dispose of registrations.splice(0)) dispose()
+            dispose()
           }
-        }, 'memory-viewer: settings pages')
+        }, 'memory-viewer: bundle settings')
       })
     },
   }

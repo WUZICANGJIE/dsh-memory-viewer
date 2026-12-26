@@ -137,19 +137,13 @@
 
 /* Settings: the built-in plugin forms' flat groups, shared Input/Tag/Button,
    no field separators, one primary "Save and test" action. */
-.hv-settings{box-sizing:border-box;width:100%;max-width:720px;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
-.hv-settings-page{max-width:816px;height:100%;margin:0 auto;padding:28px clamp(24px,4vw,48px) 0;display:flex;flex-direction:column;overflow:hidden;background:var(--dsw-alias-bg-base)}
-[data-platform=darwin] .hv-settings-page{padding-top:calc(28px + var(--dsh-frame-top-clearance,0px))}
+.hv-settings{box-sizing:border-box;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
 .hv-settings :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 /* The shared Input frame draws the focus state; the inner input adds none. */
 .hv-settings .hv-settings-input input:focus-visible{outline:none}
-.hv-settings-heading{display:flex;flex:none;align-items:center;gap:8px;padding-bottom:24px}
-.hv-settings h1,.hv-settings h2{margin:0;font-size:20px;font-weight:500;line-height:28px}
 .hv-settings h3{margin:0;font-size:14px;font-weight:500;line-height:22px}
-.hv-settings-back{flex:none;width:32px;height:32px;margin-left:-8px;padding:0}
 .hv-settings-form{display:flex;flex:1;flex-direction:column;min-height:0}
 .hv-settings-body{display:flex;flex-direction:column;gap:24px;min-width:0}
-.hv-settings-page .hv-settings-body{flex:0 1 auto;min-height:0;overflow-y:auto}
 .hv-settings-group{min-width:0}
 .hv-settings details{padding-top:6px}
 .hv-settings summary{box-sizing:border-box;width:fit-content;min-height:30px;padding:6px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;cursor:pointer}
@@ -184,10 +178,7 @@
 .hv-settings-dirty{color:var(--dsw-alias-label-secondary);font-size:12px}
 .hv-settings-confirm{max-width:440px}
 @media (max-width:767px){
-  .hv-settings-page{padding:16px 20px 0}
-  .hv-settings-heading{padding-bottom:20px}
   .hv-settings button:not(.hv-settings-link),.hv-settings-input,.hv-settings summary,.hv-settings-confirm button{min-height:44px}
-  .hv-settings-back{width:44px}
   .hv-settings-actions{grid-template-columns:auto minmax(0,1fr)}
   .hv-settings-discard{grid-column:1/-1;justify-self:end}
 }

@@ -94,7 +94,7 @@ const isDirty = (editor) => changedFields(editor.base, editor.draft).length > 0 
 
 /**
  * Unsubmitted drafts, tokens included, live only in this page's memory: never
- * in storage. Drafts are kept per surface.
+ * in storage. Drafts are keyed by the Host namespace.
  *
  * Writes (settings saves and token removals) run one at a time per namespace,
  * in the order they were requested: `exclusive` reserves a place in the queue
@@ -166,17 +166,16 @@ export function createSettingsPage(React, P) {
 
   /**
    * @param {{t: Translate, info: SettingsInfo, form: ConfigForm, credentials: CredentialWriter | null,
-   *   memory: DraftMemory | null, memoryKey: string, namespace: string, current: () => boolean,
-   *   reloadInfo: (next?: SettingsInfo) => Promise<SettingsInfo | null>,
-   *   onBack?: () => void, standalone: boolean}} props
+   *   memory: DraftMemory | null, namespace: string, current: () => boolean,
+   *   reloadInfo: (next?: SettingsInfo) => Promise<SettingsInfo | null>}} props
    */
-  function Editor({ t, info, form, credentials, memory, memoryKey, namespace, current, reloadInfo, onBack, standalone }) {
+  function Editor({ t, info, form, credentials, memory, namespace, current, reloadInfo }) {
     // The Host form is a class instance: keep its methods bound.
     const subscribe = useCallback((/** @type {() => void} */ listener) => form.subscribe(listener), [form])
     const getSnapshot = useCallback(() => form.getSnapshot(), [form])
     const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     // Values and their revision must come from the same accepted snapshot.
-    const [restored] = useState(() => /** @type {EditorState | undefined} */ (memory?.get(memoryKey)))
+    const [restored] = useState(() => /** @type {EditorState | undefined} */ (memory?.get(namespace)))
     const [editor, setEditor] = useState(/** @returns {EditorState} */ () => restored ?? {
       base: settingsValue(snapshot.value), draft: settingsValue(snapshot.value), revision: snapshot.revision, token: '',
     })
@@ -204,8 +203,8 @@ export function createSettingsPage(React, P) {
     const update = (value) => {
       editorRef.current = value
       if (memory !== null && current()) {
-        if (isDirty(value)) memory.set(memoryKey, value)
-        else memory.delete(memoryKey)
+        if (isDirty(value)) memory.set(namespace, value)
+        else memory.delete(namespace)
       }
       if (alive.current) setEditor(value)
     }
@@ -471,13 +470,7 @@ export function createSettingsPage(React, P) {
         value.bankFound === false ? h('p', { className: 'hv-settings-warn' }, '⚠ ', t('settings.check.bankMissing', { bank: value.bankId })) : null)
     }
 
-    return h('section', { ref: section, className: `hv-settings${standalone ? ' hv-settings-page' : ''}`, 'data-memory-viewer-settings': true },
-      standalone || onBack ? h('div', { className: 'hv-settings-heading' },
-        onBack ? h(P.Button, {
-          type: 'button', variant: 'ghost', className: 'hv-settings-back', title: t('settings.back'), 'aria-label': t('settings.back'), disabled: busy === 'save',
-          onClick: () => (dirty ? setConfirm('back') : onBack()),
-        }, P.IconChevronLeftOutlineRegular ? h(P.IconChevronLeftOutlineRegular, { size: 20, 'aria-hidden': true }) : '‹') : null,
-        h(standalone ? 'h1' : 'h2', null, t('settings.title'))) : null,
+    return h('section', { ref: section, className: 'hv-settings', 'data-memory-viewer-settings': true },
       h('form', { noValidate: true, onSubmit: save, className: 'hv-settings-form' },
         h('div', { className: 'hv-settings-body' },
           !writable ? h('p', { role: 'status', className: 'hv-settings-notice' }, t(snapshot.status === 'loading' ? 'settings.loading' : 'settings.readOnly')) : null,
@@ -549,10 +542,8 @@ export function createSettingsPage(React, P) {
         t, kind: confirm,
         onCancel: () => { removeTarget.current = ''; setConfirm('') },
         onConfirm: () => {
-          const kind = confirm
-          if (kind === 'removeToken') return removeToken()
+          if (confirm === 'removeToken') return removeToken()
           reset()
-          if (kind === 'back' && onBack) onBack()
         },
       }))
   }
@@ -575,7 +566,7 @@ export function createSettingsPage(React, P) {
       return () => { live = false }
     }, [pending])
     if (pending) {
-      return h('div', { className: `hv-settings${props.standalone ? ' hv-settings-page' : ''}`, role: 'status' }, h('p', null, props.t('settings.saving')))
+      return h('div', { className: 'hv-settings', role: 'status' }, h('p', null, props.t('settings.saving')))
     }
     return h(Editor, props)
   }
@@ -605,9 +596,9 @@ export function createSettingsPage(React, P) {
   /**
    * Loads the Host description, then the form for the namespace it names.
    * @param {{t: Translate, forms: {get(namespace: string): ConfigForm}, credentials: CredentialWriter | null,
-   *   memory: DraftMemory | null, surface: string, current?: () => boolean, onBack?: () => void, standalone?: boolean}} props
+   *   memory: DraftMemory | null, current?: () => boolean}} props
    */
-  return function SettingsPage({ t, forms, credentials, memory, surface, current = () => true, onBack, standalone = false }) {
+  return function SettingsPage({ t, forms, credentials, memory, current = () => true }) {
     const [state, setState] = useState(/** @type {{info?: SettingsInfo, error?: boolean}} */ ({}))
     const [attempt, setAttempt] = useState(0)
     const mounted = useRef(true)
@@ -635,16 +626,14 @@ export function createSettingsPage(React, P) {
       return () => { live = false }
     }, [attempt])
     if (!state.info) {
-      return h('div', { className: `hv-settings${standalone ? ' hv-settings-page' : ''}`, role: state.error ? 'alert' : 'status' },
+      return h('div', { className: 'hv-settings', role: state.error ? 'alert' : 'status' },
         h('p', null, t(state.error ? 'settings.loadError' : 'settings.loading')),
         h('div', { className: 'hv-settings-noticeActions' },
-          state.error ? h(P.Button, { type: 'button', variant: 'outline', onClick: () => setAttempt((n) => n + 1) }, t('action.retry')) : null,
-          onBack ? h(P.Button, { type: 'button', variant: 'ghost', onClick: onBack }, t('settings.back')) : null))
+          state.error ? h(P.Button, { type: 'button', variant: 'outline', onClick: () => setAttempt((n) => n + 1) }, t('action.retry')) : null))
     }
     const namespace = state.info.namespace
     return h(Ready, {
-      key: namespace, t, info: state.info, form: forms.get(namespace), credentials, memory, memoryKey: `${surface}:${namespace}`,
-      namespace, current, reloadInfo, onBack, standalone,
+      key: namespace, t, info: state.info, form: forms.get(namespace), credentials, memory, namespace, current, reloadInfo,
     })
   }
 }

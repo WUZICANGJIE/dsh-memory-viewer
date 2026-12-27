@@ -432,16 +432,20 @@ export function createSettingsPage(React, P) {
     /** @param {string} name @param {boolean} [help] */
     const attrs = (name, help) => ({
       id: `${prefix}-${name}`, 'data-field': name, 'aria-invalid': errors[name] ? true : undefined,
-      'aria-describedby': [errors[name] && `${prefix}-${name}-error`, help && `${prefix}-${name}-help`].filter(Boolean).join(' ') || undefined,
+      'aria-describedby': [errors[name] && `${prefix}-${name}-error`, name === 'token' && `${prefix}-token-status`, help && `${prefix}-${name}-help`].filter(Boolean).join(' ') || undefined,
     })
     /** @param {'apiUrl' | 'apiTokenEnv' | 'bankId'} name @param {Record<string, unknown>} props */
     const input = (name, props) => h(P.Input, {
-      ...attrs(name, true), className: 'hv-settings-input', value: editor.draft[name], disabled: busy !== '' || !writable, spellCheck: false,
+      ...attrs(name, name !== 'apiUrl'), className: 'hv-settings-input', value: editor.draft[name], disabled: busy !== '' || !writable, spellCheck: false,
       onChange: (/** @type {import('react').ChangeEvent<HTMLInputElement>} */ event) => edit({ draft: { ...editorRef.current.draft, [name]: event.target.value } }, name),
       ...props,
     })
 
-    const sourceLabel = (/** @type {string} */ source) => t(`settings.source.${source}`, { file: info.configFile.path })
+    /** @param {'apiUrl' | 'bankId'} name */
+    const fallbackHelp = (name) => {
+      const { source, value } = info.fallback[name]
+      return t('settings.help.follow', { field: t(`settings.field.${name}`), value, source: t(`settings.source.${source}`) })
+    }
     const sources = info.effective.sources
     const tokenSource = sources.apiToken === 'credential' && sources.apiTokenDetail !== null && sources.apiTokenDetail !== 'file' ? 'credentialEnv' : sources.apiToken
     const refEdited = normalizeDraft(editor.draft).apiTokenEnv !== editor.base.apiTokenEnv
@@ -454,20 +458,24 @@ export function createSettingsPage(React, P) {
     const datalistId = `${prefix}-banks`
     const diff = changedFields(editor.base, settingsValue(snapshot.value))
 
+    /** @param {'done' | 'error' | 'warning' | 'ongoing'} state @param {string} text */
+    const resultLine = (state, text) => h('p', { className: `hv-result-${state}` },
+      h(P.StateDot, { state, size: state === 'ongoing' ? 12 : 8 }), ' ', text)
+
     /** @param {CheckResult | 'testing' | 'failed' | undefined} value */
     const checkText = (value) => {
       if (value === undefined) return null
-      if (value === 'testing') return h('p', null, t('settings.testing'))
-      if (value === 'failed') return h('p', null, '⚠ ', t('settings.check.failed'))
+      if (value === 'testing') return resultLine('ongoing', t('settings.testing'))
+      if (value === 'failed') return resultLine('error', t('settings.check.failed'))
       if (!value.ok) {
         const key = value.code === 'auth' || value.code === 'timeout' || value.code === 'unreachable' || value.code === 'token' ? value.code : 'failed'
-        return h(React.Fragment, null, h('p', null, '⚠ ', t(`settings.check.${key}`)), h('span', { className: 'hv-settings-target' }, value.apiUrl),
+        return h(React.Fragment, null, resultLine('error', t(`settings.check.${key}`)), h('span', { className: 'hv-settings-target' }, value.apiUrl),
           key === 'failed' && value.error ? h('span', { className: 'hv-settings-target' }, value.error) : null)
       }
       return h(React.Fragment, null,
-        h('p', { className: 'hv-settings-ok' }, '✓ ', t('settings.check.ok', { count: value.total ?? value.banks?.length ?? 0 })),
+        resultLine('done', t('settings.check.ok', { count: value.total ?? value.banks?.length ?? 0 })),
         h('span', { className: 'hv-settings-target' }, value.apiUrl),
-        value.bankFound === false ? h('p', { className: 'hv-settings-warn' }, '⚠ ', t('settings.check.bankMissing', { bank: value.bankId })) : null)
+        value.bankFound === false ? resultLine('warning', t('settings.check.bankMissing', { bank: value.bankId })) : null)
     }
 
     return h('section', { ref: section, className: 'hv-settings', 'data-memory-viewer-settings': true },
@@ -485,59 +493,56 @@ export function createSettingsPage(React, P) {
             : null,
           info.legacyToken ? h('p', { role: 'status', className: 'hv-settings-notice' }, t('settings.legacyToken')) : null,
 
-          h('section', { className: 'hv-settings-group', 'aria-labelledby': `${prefix}-server` },
-            h('h3', { id: `${prefix}-server` }, t('settings.group.server')),
+          h('div', { className: 'hv-settings-group' },
             field('apiUrl', t('settings.field.apiUrl'),
-              input('apiUrl', { type: 'url', inputMode: 'url', autoComplete: 'url', maxLength: 2048, placeholder: info.fallback.apiUrl.value }),
-              null,
-              t('settings.help.follow', { value: info.fallback.apiUrl.value, source: sourceLabel(info.fallback.apiUrl.source) })),
+              input('apiUrl', { type: 'url', inputMode: 'url', autoComplete: 'url', maxLength: 2048, placeholder: info.fallback.apiUrl.value })),
             field('token', t('settings.field.token'),
               h(P.Input, {
-                ...attrs('token', true), className: 'hv-settings-input', type: 'password', value: editor.token, autoComplete: 'new-password', spellCheck: false, maxLength: 8192,
+                ...attrs('token', !tokenWritable), className: 'hv-settings-input', type: 'password', value: editor.token, autoComplete: 'new-password', spellCheck: false, maxLength: 8192,
                 disabled: busy !== '' || !writable || !tokenWritable,
                 placeholder: t(sources.apiToken === 'none' ? 'settings.token.placeholder' : 'settings.token.keep'),
                 onChange: (/** @type {import('react').ChangeEvent<HTMLInputElement>} */ event) => edit({ token: event.target.value }, 'token'),
               }),
-              h('span', { role: 'status', className: 'hv-settings-tokenState' },
+              h('span', { id: `${prefix}-token-status`, role: 'status', className: 'hv-settings-tokenState' },
                 h(P.Tag, { tone: editor.token === '' && sources.apiToken !== 'none' ? 'neutral' : 'quiet' }, tokenStatus)),
-              h(React.Fragment, null,
-                t(credentials === null || !info.credentials ? 'settings.help.tokenNoStore' : 'settings.help.token', { ref: editor.base.apiTokenEnv }),
-                tokenStored && tokenWritable && editor.token === '' && !refEdited
-                  ? h('button', { type: 'button', className: 'hv-settings-link', disabled: busy !== '', onClick: () => { removeTarget.current = editorRef.current.base.apiTokenEnv; setConfirm('removeToken') } }, t('settings.token.remove'))
-                  : null)),
+              !tokenWritable ? t('settings.tokenUnavailable') : null),
+            tokenStored && tokenWritable && editor.token === '' && !refEdited
+              ? button(t('settings.token.remove'), () => {
+                  removeTarget.current = editorRef.current.base.apiTokenEnv
+                  setConfirm('removeToken')
+                }, { variant: 'outline', size: 'sm', className: 'hv-settings-remove' })
+              : null,
             h('details', { ref: advanced },
               h('summary', null, t('settings.advanced')),
               field('apiTokenEnv', t('settings.field.apiTokenEnv'),
                 input('apiTokenEnv', { maxLength: 128, autoCapitalize: 'off', autoCorrect: 'off' }),
                 null,
-                t('settings.help.ref', { ref: DEFAULT_TOKEN_REF })))),
+                t('settings.help.ref', { ref: DEFAULT_TOKEN_REF })),
+              h('p', null, t(credentials === null || !info.credentials ? 'settings.help.tokenNoStore' : 'settings.help.token', { ref: editor.base.apiTokenEnv })),
+              h('p', null, fallbackHelp('apiUrl')),
+              h('p', null, fallbackHelp('bankId')),
+              h('p', null, t(info.configFile.found ? 'settings.file.found' : 'settings.file.missing', { file: info.configFile.path })))),
 
-          h('section', { className: 'hv-settings-group', 'aria-labelledby': `${prefix}-bank` },
-            h('h3', { id: `${prefix}-bank` }, t('settings.group.bank')),
-            field('bankId', t('settings.field.bankId'),
-              h(React.Fragment, null,
-                input('bankId', { list: banks.length > 0 ? datalistId : undefined, maxLength: 256, autoCapitalize: 'off', autoCorrect: 'off', placeholder: info.fallback.bankId.value }),
-                banks.length > 0 ? h('datalist', { id: datalistId }, banks.map((id) => h('option', { key: id, value: id }))) : null),
-              null,
-              h(React.Fragment, null,
-                t('settings.help.follow', { value: info.fallback.bankId.value, source: sourceLabel(info.fallback.bankId.source) }), ' ',
-                t('settings.help.bank'))),
-            h('p', { className: 'hv-settings-file' },
-              t(info.configFile.found ? 'settings.file.found' : 'settings.file.missing', { file: info.configFile.path })))),
+          field('bankId', t('settings.field.bankId'),
+            h(React.Fragment, null,
+              input('bankId', { list: banks.length > 0 ? datalistId : undefined, maxLength: 256, autoCapitalize: 'off', autoCorrect: 'off', placeholder: info.fallback.bankId.value }),
+              banks.length > 0 ? h('datalist', { id: datalistId }, banks.map((id) => h('option', { key: id, value: id }))) : null),
+            null,
+            t('settings.help.bank'))),
 
         h('div', { className: 'hv-settings-actions' },
-          h(P.Button, {
-            type: 'submit', variant: 'primary', className: 'hv-settings-save',
-            disabled: busy !== '' || (dirty && !writable) || conflict,
-          }, busy === 'save' ? t('settings.saving') : busy === 'test' ? t('settings.testing') : t('settings.save')),
           h('div', { role: resultError ? 'alert' : 'status', 'aria-live': 'polite', className: `hv-settings-result${resultError ? ' hv-settings-error' : ''}` },
             result !== null
               ? h(React.Fragment, null,
-                  result.config && (checkResult === undefined || checkResult === 'testing') ? h('p', null, '✓ ', t('settings.configSaved')) : null,
-                  result.token ? h('p', null, result.token === 'failed' ? '⚠ ' : '✓ ', t(`settings.token.${result.token}`)) : null,
+                  result.config && (checkResult === undefined || checkResult === 'testing') ? resultLine('done', t('settings.configSaved')) : null,
+                  result.token ? resultLine(result.token === 'failed' ? 'error' : 'done', t(`settings.token.${result.token}`)) : null,
                   checkText(checkResult))
               : dirty ? h('span', { className: 'hv-settings-dirty' }, t('settings.dirty')) : null),
-          dirty ? button(t('settings.discard'), () => setConfirm('discard'), { className: 'hv-settings-discard' }) : null)),
+          dirty ? button(t('settings.discard'), () => setConfirm('discard'), { className: 'hv-settings-discard' }) : null,
+          h(P.Button, {
+            type: 'submit', variant: 'primary', className: 'hv-settings-save',
+            disabled: busy !== '' || (dirty && !writable) || conflict,
+          }, busy === 'save' ? t('settings.saving') : busy === 'test' ? t('settings.testing') : t('settings.save')))),
       h(ConfirmDialog, {
         t, kind: confirm,
         onCancel: () => { removeTarget.current = ''; setConfirm('') },
@@ -588,8 +593,8 @@ export function createSettingsPage(React, P) {
     return h(P.Modal, {
       open: kind !== '', onClose: onCancel, title, description, closeLabel: t('action.close'), className: 'hv-settings-confirm',
       footer: h(React.Fragment, null,
-        h(P.Button, { type: 'button', variant: 'outline', onClick: onCancel }, t('settings.keepEditing')),
-        h(P.Button, { type: 'button', variant: 'primary', onClick: onConfirm }, confirmLabel)),
+        h(P.Button, { type: 'button', variant: 'outline', className: 'hv-confirmAction hv-outline', onClick: onCancel }, t('settings.keepEditing')),
+        h(P.Button, { type: 'button', variant: 'primary', className: 'hv-confirmAction', onClick: onConfirm }, confirmLabel)),
     })
   }
 
@@ -629,7 +634,7 @@ export function createSettingsPage(React, P) {
       return h('div', { className: 'hv-settings', role: state.error ? 'alert' : 'status' },
         h('p', null, t(state.error ? 'settings.loadError' : 'settings.loading')),
         h('div', { className: 'hv-settings-noticeActions' },
-          state.error ? h(P.Button, { type: 'button', variant: 'outline', onClick: () => setAttempt((n) => n + 1) }, t('action.retry')) : null))
+          state.error ? h(P.Button, { type: 'button', variant: 'outline', className: 'hv-outline', onClick: () => setAttempt((n) => n + 1) }, t('action.retry')) : null))
     }
     const namespace = state.info.namespace
     return h(Ready, {

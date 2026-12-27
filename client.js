@@ -360,15 +360,13 @@
     "settings.loading": "Loading settings\u2026",
     "settings.loadError": "Could not load settings.",
     "settings.readOnly": "Settings are unavailable or read-only in this DSH profile.",
-    "settings.group.server": "Hindsight server",
-    "settings.group.bank": "Memory bank",
-    "settings.field.apiUrl": "Server address",
+    "settings.field.apiUrl": "Hindsight server address",
     "settings.field.token": "API token",
     "settings.field.apiTokenEnv": "Credential name",
     "settings.field.bankId": "Default bank",
     "settings.advanced": "Advanced connection options",
-    "settings.help.follow": "Leave blank to use {value} from {source}.",
-    "settings.help.token": "Stored in DSH credentials as {ref}; the browser never receives it.",
+    "settings.help.follow": "{field}: Leave blank to use {value} from {source}.",
+    "settings.help.token": "DSH stores the API token as {ref} and never sends the saved token to the browser.",
     "settings.help.tokenNoStore": "This DSH profile has no writable credential store; the token comes from the environment or coding-agent.json.",
     "settings.help.ref": "The DSH credential holding the token. Default: {ref}, which also matches that environment variable.",
     "settings.help.bank": "Opened when this browser has no remembered choice, or when this default changes.",
@@ -550,15 +548,13 @@
     "settings.loading": "\u6B63\u5728\u8BFB\u53D6\u8BBE\u7F6E\u2026",
     "settings.loadError": "\u65E0\u6CD5\u8BFB\u53D6\u8BBE\u7F6E\u3002",
     "settings.readOnly": "\u6B64 DSH \u914D\u7F6E\u7684\u8BBE\u7F6E\u4E0D\u53EF\u7528\u6216\u4E3A\u53EA\u8BFB\u3002",
-    "settings.group.server": "Hindsight \u670D\u52A1\u5668",
-    "settings.group.bank": "\u8BB0\u5FC6\u5E93",
-    "settings.field.apiUrl": "\u670D\u52A1\u5668\u5730\u5740",
+    "settings.field.apiUrl": "Hindsight \u670D\u52A1\u5668\u5730\u5740",
     "settings.field.token": "API \u4EE4\u724C",
     "settings.field.apiTokenEnv": "\u51ED\u636E\u540D\u79F0",
     "settings.field.bankId": "\u9ED8\u8BA4\u8BB0\u5FC6\u5E93",
     "settings.advanced": "\u9AD8\u7EA7\u8FDE\u63A5\u9009\u9879",
-    "settings.help.follow": "\u7559\u7A7A\u5219\u4F7F\u7528{source}\u4E2D\u7684 {value}\u3002",
-    "settings.help.token": "\u4EE5 {ref} \u4FDD\u5B58\u5728 DSH \u51ED\u636E\u670D\u52A1\u4E2D\uFF0C\u6D4F\u89C8\u5668\u4E0D\u4F1A\u6536\u5230\u4EE4\u724C\u3002",
+    "settings.help.follow": "{field}\uFF1A\u7559\u7A7A\u5219\u4F7F\u7528{source}\u4E2D\u7684 {value}\u3002",
+    "settings.help.token": "API \u4EE4\u724C\u4EE5 {ref} \u4FDD\u5B58\u5728 DSH \u51ED\u636E\u670D\u52A1\u4E2D\uFF0C\u6D4F\u89C8\u5668\u4E0D\u4F1A\u6536\u5230\u5DF2\u4FDD\u5B58\u7684\u4EE4\u724C\u3002",
     "settings.help.tokenNoStore": "\u6B64 DSH \u914D\u7F6E\u6CA1\u6709\u53EF\u5199\u7684\u51ED\u636E\u670D\u52A1\uFF0C\u4EE4\u724C\u53D6\u81EA\u73AF\u5883\u53D8\u91CF\u6216 coding-agent.json\u3002",
     "settings.help.ref": "\u4FDD\u5B58\u4EE4\u724C\u7684 DSH \u51ED\u636E\u540D\u79F0\u3002\u9ED8\u8BA4 {ref}\uFF0C\u540C\u65F6\u5BF9\u5E94\u540C\u540D\u73AF\u5883\u53D8\u91CF\u3002",
     "settings.help.bank": "\u6D4F\u89C8\u5668\u6CA1\u6709\u8BB0\u4F4F\u7684\u9009\u62E9\uFF0C\u6216\u6B64\u9ED8\u8BA4\u503C\u53D8\u66F4\u540E\uFF0C\u4F1A\u6253\u5F00\u8FD9\u4E2A\u8BB0\u5FC6\u5E93\u3002",
@@ -999,10 +995,10 @@
         id: `${prefix}-${name}`,
         "data-field": name,
         "aria-invalid": errors[name] ? true : void 0,
-        "aria-describedby": [errors[name] && `${prefix}-${name}-error`, help && `${prefix}-${name}-help`].filter(Boolean).join(" ") || void 0
+        "aria-describedby": [errors[name] && `${prefix}-${name}-error`, name === "token" && `${prefix}-token-status`, help && `${prefix}-${name}-help`].filter(Boolean).join(" ") || void 0
       });
       const input = (name, props) => h(P.Input, {
-        ...attrs(name, true),
+        ...attrs(name, name !== "apiUrl"),
         className: "hv-settings-input",
         value: editor.draft[name],
         disabled: busy !== "" || !writable,
@@ -1010,7 +1006,10 @@
         onChange: (event) => edit({ draft: { ...editorRef.current.draft, [name]: event.target.value } }, name),
         ...props
       });
-      const sourceLabel = (source) => t(`settings.source.${source}`, { file: info.configFile.path });
+      const fallbackHelp = (name) => {
+        const { source, value } = info.fallback[name];
+        return t("settings.help.follow", { field: t(`settings.field.${name}`), value, source: t(`settings.source.${source}`) });
+      };
       const sources = info.effective.sources;
       const tokenSource = sources.apiToken === "credential" && sources.apiTokenDetail !== null && sources.apiTokenDetail !== "file" ? "credentialEnv" : sources.apiToken;
       const refEdited = normalizeDraft(editor.draft).apiTokenEnv !== editor.base.apiTokenEnv;
@@ -1022,16 +1021,23 @@
       const resultError = checkError || result?.token === "failed";
       const datalistId = `${prefix}-banks`;
       const diff = changedFields(editor.base, settingsValue(snapshot.value));
+      const resultLine = (state, text) => h(
+        "p",
+        { className: `hv-result-${state}` },
+        h(P.StateDot, { state, size: state === "ongoing" ? 12 : 8 }),
+        " ",
+        text
+      );
       const checkText = (value) => {
         if (value === void 0) return null;
-        if (value === "testing") return h("p", null, t("settings.testing"));
-        if (value === "failed") return h("p", null, "\u26A0 ", t("settings.check.failed"));
+        if (value === "testing") return resultLine("ongoing", t("settings.testing"));
+        if (value === "failed") return resultLine("error", t("settings.check.failed"));
         if (!value.ok) {
           const key = value.code === "auth" || value.code === "timeout" || value.code === "unreachable" || value.code === "token" ? value.code : "failed";
           return h(
             React.Fragment,
             null,
-            h("p", null, "\u26A0 ", t(`settings.check.${key}`)),
+            resultLine("error", t(`settings.check.${key}`)),
             h("span", { className: "hv-settings-target" }, value.apiUrl),
             key === "failed" && value.error ? h("span", { className: "hv-settings-target" }, value.error) : null
           );
@@ -1039,9 +1045,9 @@
         return h(
           React.Fragment,
           null,
-          h("p", { className: "hv-settings-ok" }, "\u2713 ", t("settings.check.ok", { count: value.total ?? value.banks?.length ?? 0 })),
+          resultLine("done", t("settings.check.ok", { count: value.total ?? value.banks?.length ?? 0 })),
           h("span", { className: "hv-settings-target" }, value.apiUrl),
-          value.bankFound === false ? h("p", { className: "hv-settings-warn" }, "\u26A0 ", t("settings.check.bankMissing", { bank: value.bankId })) : null
+          value.bankFound === false ? resultLine("warning", t("settings.check.bankMissing", { bank: value.bankId })) : null
         );
       };
       return h(
@@ -1069,21 +1075,18 @@
             notice !== "" && notice !== "conflict" ? h("p", { role: notice === "restored" ? "status" : "alert", className: "hv-settings-notice" }, t(`settings.notice.${notice}`)) : null,
             info.legacyToken ? h("p", { role: "status", className: "hv-settings-notice" }, t("settings.legacyToken")) : null,
             h(
-              "section",
-              { className: "hv-settings-group", "aria-labelledby": `${prefix}-server` },
-              h("h3", { id: `${prefix}-server` }, t("settings.group.server")),
+              "div",
+              { className: "hv-settings-group" },
               field(
                 "apiUrl",
                 t("settings.field.apiUrl"),
-                input("apiUrl", { type: "url", inputMode: "url", autoComplete: "url", maxLength: 2048, placeholder: info.fallback.apiUrl.value }),
-                null,
-                t("settings.help.follow", { value: info.fallback.apiUrl.value, source: sourceLabel(info.fallback.apiUrl.source) })
+                input("apiUrl", { type: "url", inputMode: "url", autoComplete: "url", maxLength: 2048, placeholder: info.fallback.apiUrl.value })
               ),
               field(
                 "token",
                 t("settings.field.token"),
                 h(P.Input, {
-                  ...attrs("token", true),
+                  ...attrs("token", !tokenWritable),
                   className: "hv-settings-input",
                   type: "password",
                   value: editor.token,
@@ -1096,19 +1099,15 @@
                 }),
                 h(
                   "span",
-                  { role: "status", className: "hv-settings-tokenState" },
+                  { id: `${prefix}-token-status`, role: "status", className: "hv-settings-tokenState" },
                   h(P.Tag, { tone: editor.token === "" && sources.apiToken !== "none" ? "neutral" : "quiet" }, tokenStatus)
                 ),
-                h(
-                  React.Fragment,
-                  null,
-                  t(credentials === null || !info.credentials ? "settings.help.tokenNoStore" : "settings.help.token", { ref: editor.base.apiTokenEnv }),
-                  tokenStored && tokenWritable && editor.token === "" && !refEdited ? h("button", { type: "button", className: "hv-settings-link", disabled: busy !== "", onClick: () => {
-                    removeTarget.current = editorRef.current.base.apiTokenEnv;
-                    setConfirm("removeToken");
-                  } }, t("settings.token.remove")) : null
-                )
+                !tokenWritable ? t("settings.tokenUnavailable") : null
               ),
+              tokenStored && tokenWritable && editor.token === "" && !refEdited ? button(t("settings.token.remove"), () => {
+                removeTarget.current = editorRef.current.base.apiTokenEnv;
+                setConfirm("removeToken");
+              }, { variant: "outline", size: "sm", className: "hv-settings-remove" }) : null,
               h(
                 "details",
                 { ref: advanced },
@@ -1119,59 +1118,47 @@
                   input("apiTokenEnv", { maxLength: 128, autoCapitalize: "off", autoCorrect: "off" }),
                   null,
                   t("settings.help.ref", { ref: DEFAULT_TOKEN_REF })
-                )
+                ),
+                h("p", null, t(credentials === null || !info.credentials ? "settings.help.tokenNoStore" : "settings.help.token", { ref: editor.base.apiTokenEnv })),
+                h("p", null, fallbackHelp("apiUrl")),
+                h("p", null, fallbackHelp("bankId")),
+                h("p", null, t(info.configFile.found ? "settings.file.found" : "settings.file.missing", { file: info.configFile.path }))
               )
             ),
-            h(
-              "section",
-              { className: "hv-settings-group", "aria-labelledby": `${prefix}-bank` },
-              h("h3", { id: `${prefix}-bank` }, t("settings.group.bank")),
-              field(
-                "bankId",
-                t("settings.field.bankId"),
-                h(
-                  React.Fragment,
-                  null,
-                  input("bankId", { list: banks.length > 0 ? datalistId : void 0, maxLength: 256, autoCapitalize: "off", autoCorrect: "off", placeholder: info.fallback.bankId.value }),
-                  banks.length > 0 ? h("datalist", { id: datalistId }, banks.map((id) => h("option", { key: id, value: id }))) : null
-                ),
-                null,
-                h(
-                  React.Fragment,
-                  null,
-                  t("settings.help.follow", { value: info.fallback.bankId.value, source: sourceLabel(info.fallback.bankId.source) }),
-                  " ",
-                  t("settings.help.bank")
-                )
-              ),
+            field(
+              "bankId",
+              t("settings.field.bankId"),
               h(
-                "p",
-                { className: "hv-settings-file" },
-                t(info.configFile.found ? "settings.file.found" : "settings.file.missing", { file: info.configFile.path })
-              )
+                React.Fragment,
+                null,
+                input("bankId", { list: banks.length > 0 ? datalistId : void 0, maxLength: 256, autoCapitalize: "off", autoCorrect: "off", placeholder: info.fallback.bankId.value }),
+                banks.length > 0 ? h("datalist", { id: datalistId }, banks.map((id) => h("option", { key: id, value: id }))) : null
+              ),
+              null,
+              t("settings.help.bank")
             )
           ),
           h(
             "div",
             { className: "hv-settings-actions" },
-            h(P.Button, {
-              type: "submit",
-              variant: "primary",
-              className: "hv-settings-save",
-              disabled: busy !== "" || dirty && !writable || conflict
-            }, busy === "save" ? t("settings.saving") : busy === "test" ? t("settings.testing") : t("settings.save")),
             h(
               "div",
               { role: resultError ? "alert" : "status", "aria-live": "polite", className: `hv-settings-result${resultError ? " hv-settings-error" : ""}` },
               result !== null ? h(
                 React.Fragment,
                 null,
-                result.config && (checkResult === void 0 || checkResult === "testing") ? h("p", null, "\u2713 ", t("settings.configSaved")) : null,
-                result.token ? h("p", null, result.token === "failed" ? "\u26A0 " : "\u2713 ", t(`settings.token.${result.token}`)) : null,
+                result.config && (checkResult === void 0 || checkResult === "testing") ? resultLine("done", t("settings.configSaved")) : null,
+                result.token ? resultLine(result.token === "failed" ? "error" : "done", t(`settings.token.${result.token}`)) : null,
                 checkText(checkResult)
               ) : dirty ? h("span", { className: "hv-settings-dirty" }, t("settings.dirty")) : null
             ),
-            dirty ? button(t("settings.discard"), () => setConfirm("discard"), { className: "hv-settings-discard" }) : null
+            dirty ? button(t("settings.discard"), () => setConfirm("discard"), { className: "hv-settings-discard" }) : null,
+            h(P.Button, {
+              type: "submit",
+              variant: "primary",
+              className: "hv-settings-save",
+              disabled: busy !== "" || dirty && !writable || conflict
+            }, busy === "save" ? t("settings.saving") : busy === "test" ? t("settings.testing") : t("settings.save"))
           )
         ),
         h(ConfirmDialog, {
@@ -1228,8 +1215,8 @@ ${description}`)) onConfirm();
         footer: h(
           React.Fragment,
           null,
-          h(P.Button, { type: "button", variant: "outline", onClick: onCancel }, t("settings.keepEditing")),
-          h(P.Button, { type: "button", variant: "primary", onClick: onConfirm }, confirmLabel)
+          h(P.Button, { type: "button", variant: "outline", className: "hv-confirmAction hv-outline", onClick: onCancel }, t("settings.keepEditing")),
+          h(P.Button, { type: "button", variant: "primary", className: "hv-confirmAction", onClick: onConfirm }, confirmLabel)
         )
       });
     }
@@ -1285,7 +1272,7 @@ ${description}`)) onConfirm();
           h(
             "div",
             { className: "hv-settings-noticeActions" },
-            state.error ? h(P.Button, { type: "button", variant: "outline", onClick: () => setAttempt((n) => n + 1) }, t("action.retry")) : null
+            state.error ? h(P.Button, { type: "button", variant: "outline", className: "hv-outline", onClick: () => setAttempt((n) => n + 1) }, t("action.retry")) : null
           )
         );
       }
@@ -1318,10 +1305,10 @@ ${description}`)) onConfirm();
 .hv-pane-off{visibility:hidden;content-visibility:hidden;pointer-events:none}
 .hv-split{display:flex;flex:1;min-width:0;min-height:0}
 
-.hv-listPane{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
+.hv-listPane{container:hv-list/inline-size;display:flex;flex-direction:column;flex:1;min-width:0;min-height:0}
 .hv-pageScroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;--dsh-scrollbar-width:9px;--dsh-scrollbar-thumb-border:2px}
-.hv-pageContent{max-width:960px;margin:0 auto;padding:0 clamp(24px,4vw,48px) 48px}
-.hv-pageHeading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:24px;padding-top:28px}
+.hv-pageContent{max-width:960px;margin:0 auto;padding:0 32px 48px}
+.hv-pageHeading{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:16px;padding-top:28px}
 [data-platform=darwin] .hv-pageHeading{padding-top:calc(28px + var(--dsh-frame-top-clearance,0px))}
 .hv-heading{min-width:0;max-width:100%}
 .hv-pageTitle{margin:0;font-size:20px;font-weight:500;line-height:28px}
@@ -1330,27 +1317,25 @@ ${description}`)) onConfirm();
 .hv-stat{display:inline-block;white-space:nowrap}
 .hv-stat+.hv-stat::before{content:" \xB7 ";padding:0 2px}
 .hv-stat-warn b{color:var(--dsw-alias-state-warn-primary)}
-.hv-toolbar{display:flex;flex:none;align-items:center;gap:8px;white-space:nowrap}
-.hv-menuButton{max-width:240px;font-weight:500}
+.hv-toolbar{display:flex;max-width:100%;align-items:center;gap:4px;white-space:nowrap}
+.hv-toolbar>:first-child{min-width:0}
+.hv-menuButton{min-width:0;max-width:240px;font-weight:500}
 .hv-menuButton>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hv-menuButton>svg{flex:none}
-/* Ghost buttons carry 10px of inner padding; pull them out so their text lines up
-   with the column edges (as the plugin market's source picker does). */
-.hv-toolbar{margin-left:-10px}
-.hv-filters .hv-menuButton{margin-right:-10px}
-.hv-iconWrap{display:inline-flex}
-.hv-iconButton{display:inline-flex;flex:none;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-caption);cursor:pointer}
-.hv-iconButton:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}
-.hv-iconButton:disabled{opacity:.5;cursor:default}
-.hv-sectionRow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:-8px 0 32px}
-.hv-sections{width:fit-content;min-width:min(240px,100%);max-width:100%}
+.hv-root .hv-iconButton,.hv-root .hv-menuButton,.hv-root .hv-toggle,.hv-root .hv-outline{border-radius:var(--dsw-radius-lg,16px)}
+.hv-root .hv-iconButton{flex:none;width:28px;padding:0;color:var(--dsw-alias-label-caption)}
+.hv-sectionRow{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:12px}
+.hv-sections{min-width:min(240px,100%)}
+.hv-sections,.hv-views{box-sizing:border-box;width:fit-content;max-width:100%;height:34px}
+/* The native rail and indicator share a 4px inset. */
+.hv-sections>[role=tab],.hv-views>[role=tab]{height:26px}
 .hv-quickSwitch{display:inline-flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:13px;white-space:nowrap}
 /* Section switching is instant: no sliding indicator, no label color fade. */
 .hv-root .hv-sections,.hv-root .hv-sections *{transition:none}
 .hv-notice{display:flex;align-items:flex-start;gap:9px;margin:-8px 0 20px;padding:12px 14px;border-radius:10px;background:var(--dsw-specific-sidebar-fill,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-secondary);font-size:12px;line-height:20px;overflow-wrap:anywhere}
 .hv-notice-error{color:var(--dsw-alias-state-error-primary)}
 
-.hv-searchField{display:flex;align-items:center;height:36px;margin:0 0 12px;padding:0 10px;border:.5px solid var(--dsw-alias-border-l3);border-radius:12px;color:var(--dsw-alias-label-tertiary);transition:border-color .15s}
+.hv-searchField{display:flex;align-items:center;box-sizing:border-box;height:34px;margin:0 0 12px;padding:0 11px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg,16px);color:var(--dsw-alias-label-tertiary);transition:border-color .15s}
 .hv-searchField:hover{border-color:var(--dsw-alias-border-l2)}
 .hv-searchField:focus-within{border-color:var(--dsw-alias-state-business-primary)}
 .hv-searchField>:first-child{flex:1;min-width:0;height:100%;padding:0;border:0;border-radius:0;background:transparent}
@@ -1360,19 +1345,18 @@ ${description}`)) onConfirm();
 .hv-searchField input:focus-visible{outline:none}
 .hv-searchField input::-webkit-search-cancel-button{display:none}
 .hv-searchField .hv-iconButton{margin-right:-6px;color:var(--dsw-alias-label-tertiary)}
-.hv-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:14px}
-.hv-filterTabs{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-right:auto}
-.hv-filterTab{display:inline-flex;flex:none;align-items:center;height:28px;padding:0 10px;border:0;border-radius:14px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:14px;line-height:22px;white-space:nowrap;cursor:pointer}
-.hv-filterTab:hover{background:var(--dsw-alias-interactive-bg-hover)}
-.hv-filterTabActive{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.hv-filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px}
+.hv-filterTabs{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-right:auto}
+.hv-filterTabs>button,.hv-filters .hv-menuButton{height:30px;border-radius:var(--dsw-radius-lg,16px)}
+.hv-filterTabs>button{padding-inline:12px;justify-content:center}
 .hv-docFilter{max-width:100%}
 .hv-docFilter>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .hv-docFilter code{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:11.5px}
 .hv-docFilter svg{flex:none}
 
-.hv-rows{display:flex;flex-direction:column;gap:2px;margin:0 -8px;transition:opacity .15s ease}
+.hv-rows{display:flex;flex-direction:column;gap:4px;transition:opacity .15s ease}
 .hv-busy .hv-rows{opacity:.55;transition-delay:.2s}
-.hv-row{box-sizing:border-box;display:flex;align-items:flex-start;gap:12px;width:100%;margin:0;padding:8px;border:0;border-radius:12px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.hv-row{box-sizing:border-box;display:flex;align-items:flex-start;gap:12px;width:100%;margin:0;padding:12px;border:0;border-radius:var(--dsw-radius-lg,16px);background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .hv-row:hover,.hv-rowSelected{background:var(--dsw-alias-interactive-bg-hover)}
 .hv-root .hv-row:focus-visible{outline-offset:-2px}
 .hv-rowGlyph{display:inline-flex;flex:none;align-items:center;justify-content:center;width:16px;height:23px;color:var(--dsw-alias-label-tertiary)}
@@ -1389,7 +1373,6 @@ ${description}`)) onConfirm();
 .hv-group>svg{flex:none;color:var(--dsw-alias-label-tertiary)}
 .hv-groupDesc{min-width:0;overflow:hidden;color:var(--dsw-alias-label-tertiary);font-size:13px;font-weight:400;text-overflow:ellipsis;white-space:nowrap}
 .hv-pager{display:flex;align-items:center;justify-content:center;gap:12px;margin-top:16px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px;font-variant-numeric:tabular-nums}
-.hv-pager button{width:28px;padding:0}
 
 .hv-empty{display:flex;flex-direction:column;align-items:center;padding:48px 20px;text-align:center;color:var(--dsw-alias-label-tertiary);font-size:14px}
 .hv-empty p{margin:0}
@@ -1397,19 +1380,18 @@ ${description}`)) onConfirm();
 .hv-emptyAction{margin-top:16px}
 .hv-failure{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0;padding:12px 0;color:var(--dsw-alias-state-error-primary);font-size:13px;line-height:20px;overflow-wrap:anywhere}
 
-.hv-detail{--gutter:24px;display:flex;flex-direction:column;flex:0 0 47%;min-width:0;min-height:0;border-left:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-base)}
-.hv-detailBar{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;height:44px;padding:0 calc(var(--gutter) - 8px) 0 var(--gutter);border-bottom:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-tertiary);font-size:13px;font-weight:500;line-height:16px}
-.hv-detailScroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:24px var(--gutter) 32px;scrollbar-gutter:stable;--dsh-scrollbar-width:9px;--dsh-scrollbar-thumb-border:2px}
+.hv-detail{--gutter:24px;--dsh-scrollbar-width:9px;display:flex;flex-direction:column;flex:0 0 47%;min-width:0;min-height:0;border-left:.5px solid var(--dsw-alias-border-l4);background:var(--dsw-alias-bg-base)}
+.hv-detailBar{display:flex;flex:none;align-items:center;justify-content:space-between;gap:12px;height:44px;padding:0 calc(var(--gutter) + var(--dsh-scrollbar-width)) 0 var(--gutter);border-bottom:.5px solid var(--dsw-alias-border-l3);color:var(--dsw-alias-label-tertiary);font-size:13px;font-weight:500;line-height:16px}
+.hv-detailScroll{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:16px var(--gutter) 32px;scrollbar-gutter:stable;--dsh-scrollbar-thumb-border:2px}
 .hv-detailName{margin:0 0 4px;font-size:20px;font-weight:500;line-height:28px;overflow-wrap:anywhere}
 .hv-detailName-mono{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:16px;font-weight:400}
 .hv-detailMeta{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;min-height:20px;margin-bottom:16px;color:var(--dsw-alias-label-tertiary);font-size:13px;line-height:20px}
 .hv-prose{margin:0;font-size:14px;line-height:24px;white-space:pre-wrap;overflow-wrap:anywhere}
 .hv-lead{margin:0 0 12px;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:21px}
 .hv-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
-.hv-actions>button{border-radius:var(--dsw-radius-md)}
 .hv-card{min-width:0;margin-top:28px}
-.hv-cardTitle{margin:0 0 8px 10px;color:var(--dsw-alias-label-tertiary);font-size:13px;font-weight:400;line-height:20px}
-.hv-cardBody{padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:16px;min-width:0}
+.hv-cardTitle{margin:0 0 8px;color:var(--dsw-alias-label-tertiary);font-size:13px;font-weight:400;line-height:20px}
+.hv-cardBody{padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xl,20px);min-width:0}
 .hv-cardBody-rows{padding:0 12px}
 .hv-kvRow{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px;padding:6px 0;border-bottom:.5px solid var(--dsw-alias-border-l3);font-size:13px;line-height:20px}
 .hv-kvRow:last-child{border-bottom:0}
@@ -1418,10 +1400,9 @@ ${description}`)) onConfirm();
 .hv-kvValue-mono{font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px}
 .hv-chips{display:flex;flex-wrap:wrap;gap:6px}
 .hv-chips>[data-tone]{max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.hv-code{margin:0;max-height:360px;overflow:auto;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-markdown-code-block,var(--dsw-alias-bg-layer-1));font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
+.hv-code{margin:0;max-height:360px;overflow:auto;padding:10px 12px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-xl,20px);background:var(--dsw-alias-markdown-code-block,var(--dsw-alias-bg-layer-1));font-family:var(--ds-font-family-code,ui-monospace,monospace);font-size:12px;line-height:18px;white-space:pre-wrap;overflow-wrap:anywhere}
 .hv-code-open{max-height:none}
-.hv-toggle{display:inline-flex;align-items:center;gap:2px;margin:6px 0 0 -6px;padding:1px 6px;border:0;border-radius:var(--dsw-radius-sm);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:20px;cursor:pointer}
-.hv-toggle:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.hv-toggle{margin:6px 0 0 -10px}
 .hv-source{padding:12px 0;border-bottom:.5px solid var(--dsw-alias-border-l3)}
 .hv-source:first-child{padding-top:0}
 .hv-source:last-child{padding-bottom:0;border-bottom:0}
@@ -1435,59 +1416,69 @@ ${description}`)) onConfirm();
 @container hv (width<=760px){
   .hv-hasDetail .hv-listPane{display:none}
   .hv-detail{flex-basis:100%;border-left:0}
-  .hv-detailScroll{padding-top:20px}
 }
 @container hv (width<=400px){.hv-detail{--gutter:16px}}
+@container hv-list (width<=500px){
+  .hv-pageContent{padding-inline:16px}
+  .hv-sections>[role=tab]{padding-inline:0;font-size:12px}
+}
+@container hv-list (width<=360px){
+  .hv-pageContent{padding-inline:12px}
+  .hv-sections>[role=tab]{letter-spacing:-.25px}
+}
 @media (prefers-reduced-motion:reduce){
   .hv-root *,.hv-root *::before{animation-duration:.001ms!important;animation-iteration-count:1!important;transition:none!important}
 }
 
 /* Settings: the built-in plugin forms' flat groups, shared Input/Tag/Button,
    no field separators, one primary "Save and test" action. */
-.hv-settings{box-sizing:border-box;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
+.hv-settings{--hv-action-width:144px;box-sizing:border-box;width:100%;min-width:0;color:var(--dsw-alias-label-primary);font-size:14px;line-height:1.5}
+.hv-settings:lang(zh){--hv-action-width:104px}
 .hv-settings :focus-visible{outline:var(--dsw-focus-ring-width,2px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:2px}
 /* The shared Input frame draws the focus state; the inner input adds none. */
 .hv-settings .hv-settings-input input:focus-visible{outline:none}
-.hv-settings h3{margin:0;font-size:14px;font-weight:500;line-height:22px}
 .hv-settings-form{display:flex;flex:1;flex-direction:column;min-height:0}
 .hv-settings-body{display:flex;flex-direction:column;gap:24px;min-width:0}
 .hv-settings-group{min-width:0}
-.hv-settings details{padding-top:6px}
-.hv-settings summary{box-sizing:border-box;width:fit-content;min-height:30px;padding:6px 0;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;cursor:pointer}
-.hv-settings-field{display:flex;flex-direction:column;gap:6px;min-width:0;padding:12px 0}
+.hv-settings summary{display:flex;align-items:center;gap:8px;min-height:32px;list-style:none;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;cursor:pointer}
+.hv-settings summary::after{content:"";flex:none;width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(45deg) translate(-1px,-1px)}
+.hv-settings details[open]>summary::after{transform:rotate(225deg)}
+.hv-settings-field{display:flex;flex-direction:column;gap:6px;min-width:0}
+.hv-settings-field+.hv-settings-field{margin-top:16px}
+.hv-settings details{margin-top:8px}
+.hv-settings details .hv-settings-field{margin-block:8px}
 .hv-settings-fieldHeading{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
-.hv-settings-field label{flex:1;min-width:0;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500}
+.hv-settings-field label{flex:1;min-width:0;color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:20px}
 .hv-settings-tokenState{display:inline-flex;align-self:center;align-items:center;line-height:1}
 .hv-settings-tokenState>span{display:inline-flex;align-items:center;justify-content:center;min-height:20px;line-height:1}
-.hv-settings-input{box-sizing:border-box;width:100%;min-width:0;height:34px;padding:0 12px;background:var(--dsw-alias-bg-layer-3)}
-.hv-settings-input input{box-sizing:border-box;width:100%;height:100%;font:inherit;font-size:13px;line-height:1.5}
+.hv-settings .hv-settings-input{box-sizing:border-box;width:100%;min-width:0;height:34px;padding:0 10px;border-radius:var(--dsw-radius-lg,16px)}
+.hv-settings-input input{box-sizing:border-box;width:100%;height:100%;padding-inline:0;font:inherit}
 .hv-settings-input input::placeholder{color:var(--dsw-alias-label-tertiary);opacity:1}
 .hv-settings-input:has(input:disabled){color:var(--dsw-alias-label-tertiary);opacity:.6}
 .hv-settings-input:has(input[aria-invalid=true]){border-color:var(--dsw-alias-state-error-primary)}
 .hv-settings p{margin:0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;overflow-wrap:anywhere}
 .hv-settings p+p{margin-top:4px}
 .hv-settings .hv-settings-error,.hv-settings .hv-settings-error p{color:var(--dsw-alias-state-error-primary)}
-.hv-settings .hv-settings-ok{color:var(--dsw-alias-state-success-primary)}
-.hv-settings .hv-settings-warn{color:var(--dsw-alias-state-warn-primary)}
-.hv-settings-link{display:block;margin-top:4px;padding:0;border:0;background:none;color:var(--dsw-alias-label-secondary);font:inherit;text-decoration:underline;text-underline-offset:2px;cursor:pointer}
-.hv-settings-link:disabled{opacity:.5;cursor:default}
-.hv-settings-file{padding-top:4px}
-.hv-settings-notice{padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-lg,12px)}
+.hv-settings .hv-result-done{color:var(--dsw-alias-state-success-primary)}
+.hv-settings .hv-result-warning{color:var(--dsw-alias-state-warn-primary)}
+/* Replace the host's inset stroke, not its keyboard focus ring. */
+button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button-outline-color,var(--dsw-alias-border-l3));box-shadow:none}
+.hv-settings button,.hv-settings-confirm .hv-confirmAction{min-height:34px;height:auto;max-width:100%;border-radius:var(--dsw-radius-lg,16px);font-size:13px;overflow-wrap:anywhere}
+.hv-settings .hv-settings-remove{display:flex;margin-top:6px;min-width:min(100%,var(--hv-action-width))}
+.hv-settings-notice{padding:12px;border:.5px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xl,20px)}
 .hv-settings-noticeActions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
 .hv-settings-diff{margin:8px 0;font-size:13px;overflow-wrap:anywhere}
 .hv-settings-diff dt{font-weight:500}
 .hv-settings-diff dd{margin:4px 0 12px;color:var(--dsw-alias-label-secondary)}
-.hv-settings-actions{display:grid;flex:none;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px 12px;padding:16px 0 max(16px,env(safe-area-inset-bottom));background:transparent}
-.hv-settings .hv-settings-save{border-color:transparent;background:var(--dsw-alias-button-primary-fill);color:var(--dsw-alias-label-primary-foreground)}
-@media (hover:hover){.hv-settings .hv-settings-save:hover:not(:disabled){background:var(--dsw-alias-button-primary-hover)}}
-.hv-settings-result{min-width:0;font-size:12px;line-height:18px}
+.hv-settings-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:12px;padding-top:16px}
+.hv-settings .hv-settings-save{min-width:min(100%,var(--hv-action-width));padding-inline:12px}
+.hv-settings-result{flex:1 1 12em;min-width:0;font-size:12px;line-height:18px;overflow-wrap:anywhere}
+.hv-settings-result:empty{flex-basis:0}
 .hv-settings-target{display:block;color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}
 .hv-settings-dirty{color:var(--dsw-alias-label-secondary);font-size:12px}
 .hv-settings-confirm{max-width:440px}
 @media (max-width:767px){
-  .hv-settings button:not(.hv-settings-link),.hv-settings-input,.hv-settings summary,.hv-settings-confirm button{min-height:44px}
-  .hv-settings-actions{grid-template-columns:auto minmax(0,1fr)}
-  .hv-settings-discard{grid-column:1/-1;justify-self:end}
+  .hv-settings-actions button,.hv-settings-noticeActions button,.hv-settings-remove,.hv-settings-input,.hv-settings summary,.hv-settings-confirm .hv-confirmAction{min-height:44px}
 }
 `;
 
@@ -1976,9 +1967,18 @@ ${description}`)) onConfirm();
           P.Tooltip,
           { label, delayMs: 500, focusDelayMs: 500, side: "bottom", portal: true, disabled: disabled || busy },
           h(
-            "button",
-            { type: "button", className: "hv-iconButton", "aria-label": label, "aria-busy": busy === true ? true : void 0, onClick, disabled: disabled || busy },
-            h("span", { className: "hv-iconWrap", "aria-hidden": true }, busy ? h(P.StateDot, { state: "ongoing", size: 18 }) : h(Glyph, { name: icon }))
+            P.Button,
+            {
+              type: "button",
+              variant: "ghost",
+              size: "sm",
+              className: "hv-iconButton",
+              "aria-label": label,
+              "aria-busy": busy === true ? true : void 0,
+              onClick,
+              disabled: disabled || busy
+            },
+            busy ? h(P.StateDot, { state: "ongoing", size: 18 }) : h(Glyph, { name: icon })
           )
         );
       }
@@ -2000,20 +2000,23 @@ ${description}`)) onConfirm();
               if (id !== value) onChange(id);
             },
             anchor: h(
-              P.Button,
-              {
-                variant: "ghost",
-                size: "sm",
-                className: "hv-menuButton",
-                disabled,
-                title: label,
-                "aria-label": label,
-                "aria-haspopup": "menu",
-                "aria-expanded": open,
-                onClick: () => setOpen((value2) => !value2)
-              },
-              h("span", null, current?.short ?? current?.label ?? value),
-              h(P.IconChevronDownOutlineRegular, { size: 12, "aria-hidden": true })
+              P.Tooltip,
+              { label, delayMs: 500, focusDelayMs: 500, side: "bottom", portal: true, disabled: disabled || open },
+              h(
+                P.Button,
+                {
+                  variant: "ghost",
+                  size: "sm",
+                  className: "hv-menuButton",
+                  disabled,
+                  "aria-label": label,
+                  "aria-haspopup": "menu",
+                  "aria-expanded": open,
+                  onClick: () => setOpen((value2) => !value2)
+                },
+                h("span", null, current?.short ?? current?.label ?? value),
+                h(P.IconChevronDownOutlineRegular, { size: 12, "aria-hidden": true })
+              )
             )
           });
         }
@@ -2077,7 +2080,12 @@ ${description}`)) onConfirm();
       function JsonCard({ title, value }) {
         const text = useMemo(() => hasEntries(value) ? JSON.stringify(value, null, 2) : null, [value]);
         if (text === null) return null;
-        return h("section", { className: "hv-card" }, h("h3", { className: "hv-cardTitle" }, title), h("pre", { className: "hv-code" }, text));
+        return h(
+          "section",
+          { className: "hv-card" },
+          h("h3", { className: "hv-cardTitle" }, title),
+          h("pre", { className: "hv-code", role: "group", "aria-label": title, tabIndex: 0 }, text)
+        );
       }
       const Pager = memo(
         /** @param {{total: number, offset: number, count: number, onOffset: (offset: number) => void, disabled: boolean, t: Translate}} props */
@@ -2088,31 +2096,19 @@ ${description}`)) onConfirm();
           return h(
             "nav",
             { className: "hv-pager" },
-            h(
-              P.Button,
-              {
-                variant: "ghost",
-                size: "sm",
-                disabled: disabled || offset <= 0,
-                onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
-                title: t("page.prev"),
-                "aria-label": t("page.prev")
-              },
-              h(Glyph, { name: "prev" })
-            ),
+            h(IconButton, {
+              icon: "prev",
+              label: t("page.prev"),
+              disabled: disabled || offset <= 0,
+              onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE))
+            }),
             h("span", { "aria-live": "polite" }, t("page.range", { from: formatCount(from), to: formatCount(to), total: formatCount(total) })),
-            h(
-              P.Button,
-              {
-                variant: "ghost",
-                size: "sm",
-                disabled: disabled || offset + count >= total,
-                onClick: () => onOffset(offset + PAGE_SIZE),
-                title: t("page.next"),
-                "aria-label": t("page.next")
-              },
-              h(Glyph, { name: "next" })
-            )
+            h(IconButton, {
+              icon: "next",
+              label: t("page.next"),
+              disabled: disabled || offset + count >= total,
+              onClick: () => onOffset(offset + PAGE_SIZE)
+            })
           );
         }
       );
@@ -2121,7 +2117,7 @@ ${description}`)) onConfirm();
           "div",
           { className: "hv-failure", role: "alert" },
           h("span", null, t("state.error", { message })),
-          onRetry === void 0 ? null : h(P.Button, { variant: "outline", size: "sm", onClick: onRetry, icon: h(Glyph, { name: "refresh", size: 14 }) }, t("action.retry")),
+          onRetry === void 0 ? null : h(P.Button, { variant: "outline", size: "sm", className: "hv-outline", onClick: onRetry, icon: h(Glyph, { name: "refresh", size: 14 }) }, t("action.retry")),
           onSettings ? h(P.Button, { variant: "ghost", size: "sm", onClick: onSettings }, t("action.openSettings")) : null
         );
       }
@@ -2245,7 +2241,7 @@ ${description}`)) onConfirm();
                 h("span", { className: "hv-kvValue hv-kvValue-mono", style: { textAlign: "left" } }, documentId),
                 h(
                   P.Button,
-                  { variant: "outline", size: "sm", onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: "document", size: 14 }) },
+                  { variant: "outline", size: "sm", className: "hv-outline", onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: "document", size: 14 }) },
                   t("action.openDocument")
                 )
               )
@@ -2407,11 +2403,10 @@ ${description}`)) onConfirm();
               { className: "hv-filterTabs", role: "group", "aria-label": t("filter.type") },
               TYPE_FILTERS.map(
                 (value) => h(
-                  "button",
+                  P.Pill,
                   {
                     key: value,
-                    type: "button",
-                    className: `hv-filterTab${type === value ? " hv-filterTabActive" : ""}`,
+                    active: type === value,
                     "aria-pressed": type === value,
                     onClick: () => setType(value)
                   },
@@ -2450,6 +2445,7 @@ ${description}`)) onConfirm();
         /** @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props */
         function DocumentDetail2({ document: document2, onViewMemories, t }) {
           const [expanded, setExpanded] = useState(false);
+          const sourceId = React.useId();
           const text = typeof document2.originalText === "string" ? document2.originalText : null;
           const long = text !== null && text.length > SOURCE_PREVIEW_CHARS;
           const shown = text === null ? null : long && expanded === false ? `${text.slice(0, SOURCE_PREVIEW_CHARS)}\u2026` : text;
@@ -2469,7 +2465,7 @@ ${description}`)) onConfirm();
               { className: "hv-actions" },
               h(
                 P.Button,
-                { variant: "outline", size: "sm", onClick: () => onViewMemories(document2.id), icon: h(Glyph, { name: "memory", size: 14 }) },
+                { variant: "outline", size: "sm", className: "hv-outline", onClick: () => onViewMemories(document2.id), icon: h(Glyph, { name: "memory", size: 14 }) },
                 t("action.memoriesOfDocument")
               )
             ),
@@ -2489,10 +2485,18 @@ ${description}`)) onConfirm();
               text === null ? h("div", { className: "hv-cardBody" }, h("p", { className: "hv-note" }, t("doc.sourceTextMissing"))) : h(
                 "div",
                 null,
-                h("pre", { className: `hv-code${expanded ? " hv-code-open" : ""}` }, shown),
+                h("pre", { id: sourceId, className: `hv-code${expanded ? " hv-code-open" : ""}` }, shown),
                 long ? h(
-                  "button",
-                  { type: "button", className: "hv-toggle", "aria-expanded": expanded, onClick: () => setExpanded((value) => !value) },
+                  P.Button,
+                  {
+                    type: "button",
+                    variant: "ghost",
+                    size: "sm",
+                    className: "hv-toggle",
+                    "aria-expanded": expanded,
+                    "aria-controls": sourceId,
+                    onClick: () => setExpanded((value) => !value)
+                  },
                   expanded ? t("doc.showLess") : t("doc.showMore")
                 ) : null
               )
@@ -2736,7 +2740,7 @@ ${description}`)) onConfirm();
               empty: h(Empty, {
                 glyph: "page",
                 text: t("state.empty.pages"),
-                action: h(P.Button, { variant: "outline", size: "sm", onClick: retryTree, icon: h(Glyph, { name: "refresh", size: 14 }) }, t("action.refresh"))
+                action: h(P.Button, { variant: "outline", size: "sm", className: "hv-outline", onClick: retryTree, icon: h(Glyph, { name: "refresh", size: 14 }) }, t("action.refresh"))
               }),
               onRetry: retryTree,
               t
@@ -2771,42 +2775,47 @@ ${description}`)) onConfirm();
           );
         }
       );
-      const VIEWS = ["rendered", "source"];
       const InstructionDetail = memo(
         /** @param {{file: InstructionFile, t: Translate}} props */
         function InstructionDetail2({ file, t }) {
           const [view, setView] = useState("rendered");
           const labels = useMarkdownLabels(t);
           const content = typeof file.content === "string" && file.content.trim() !== "" ? file.content : null;
+          const prefix = React.useId();
           let body;
-          if (file.tooLarge) body = h("p", { className: "hv-note" }, t("instructions.tooLargeNote"));
-          else if (content === null) body = h("p", { className: "hv-note" }, t("state.empty.instruction"));
-          else if (view === "source") body = h("pre", { className: "hv-code hv-code-open" }, content);
-          else body = h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: content, labels }));
+          if (file.tooLarge || content === null) {
+            body = h("div", { className: "hv-card" }, h(
+              "p",
+              { className: "hv-note" },
+              t(file.tooLarge ? "instructions.tooLargeNote" : "state.empty.instruction")
+            ));
+          } else {
+            const items = [
+              { value: "rendered", label: t("instructions.rendered"), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
+              { value: "source", label: t("instructions.source"), id: `${prefix}-source`, panelId: `${prefix}-text` }
+            ];
+            body = h(
+              React.Fragment,
+              null,
+              h(P.SegmentedTabs, { items, value: view, onChange: setView, label: t("instructions.view"), className: "hv-views" }),
+              items.map(({ value, id, panelId }) => h("div", {
+                key: value,
+                id: panelId,
+                role: "tabpanel",
+                "aria-labelledby": id,
+                hidden: view !== value,
+                tabIndex: 0,
+                className: "hv-card"
+              }, view !== value ? null : value === "source" ? h("pre", { className: "hv-code hv-code-open" }, content) : h("div", { className: "hv-markdown" }, h(P.MarkdownText, { text: content, labels }))))
+            );
+          }
           return h(
             "article",
             null,
             h("h2", { className: "hv-detailName hv-detailName-mono" }, file.displayPath),
             h("div", { className: "hv-detailMeta" }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
             file.duplicateOf === null ? null : h("p", { className: "hv-lead" }, t("instructions.duplicateOf", { path: file.duplicateOf })),
-            content === null || file.tooLarge ? null : h(
-              "div",
-              { className: "hv-filterTabs", role: "group", "aria-label": t("instructions.view") },
-              VIEWS.map(
-                (value) => h(
-                  "button",
-                  {
-                    key: value,
-                    type: "button",
-                    className: `hv-filterTab${view === value ? " hv-filterTabActive" : ""}`,
-                    "aria-pressed": view === value,
-                    onClick: () => setView(value)
-                  },
-                  t(`instructions.${value}`)
-                )
-              )
-            ),
-            h("div", { className: "hv-card" }, body),
+            body,
             h(KeyValues, {
               title: t("detail.details"),
               pairs: [

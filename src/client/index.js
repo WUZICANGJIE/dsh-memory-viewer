@@ -237,9 +237,13 @@ window.__ModuleLoader__.load({
         P.Tooltip,
         { label, delayMs: 500, focusDelayMs: 500, side: 'bottom', portal: true, disabled: disabled || busy },
         h(
-          'button',
-          { type: 'button', className: 'hv-iconButton', 'aria-label': label, 'aria-busy': busy === true ? true : undefined, onClick, disabled: disabled || busy },
-          h('span', { className: 'hv-iconWrap', 'aria-hidden': true }, busy ? h(P.StateDot, { state: 'ongoing', size: 18 }) : h(Glyph, { name: icon })),
+          P.Button,
+          {
+            type: 'button', variant: 'ghost', size: 'sm', className: 'hv-iconButton',
+            'aria-label': label, 'aria-busy': busy === true ? true : undefined,
+            onClick, disabled: disabled || busy,
+          },
+          busy ? h(P.StateDot, { state: 'ongoing', size: 18 }) : h(Glyph, { name: icon }),
         ),
       )
     }
@@ -266,20 +270,23 @@ window.__ModuleLoader__.load({
           if (id !== value) onChange(id)
         },
         anchor: h(
-          P.Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            className: 'hv-menuButton',
-            disabled,
-            title: label,
-            'aria-label': label,
-            'aria-haspopup': 'menu',
-            'aria-expanded': open,
-            onClick: () => setOpen((value) => !value),
-          },
-          h('span', null, current?.short ?? current?.label ?? value),
-          h(P.IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true }),
+          P.Tooltip,
+          { label, delayMs: 500, focusDelayMs: 500, side: 'bottom', portal: true, disabled: disabled || open },
+          h(
+            P.Button,
+            {
+              variant: 'ghost',
+              size: 'sm',
+              className: 'hv-menuButton',
+              disabled,
+              'aria-label': label,
+              'aria-haspopup': 'menu',
+              'aria-expanded': open,
+              onClick: () => setOpen((value) => !value),
+            },
+            h('span', null, current?.short ?? current?.label ?? value),
+            h(P.IconChevronDownOutlineRegular, { size: 12, 'aria-hidden': true }),
+          ),
         ),
       })
     })
@@ -383,7 +390,10 @@ window.__ModuleLoader__.load({
     function JsonCard({ title, value }) {
       const text = useMemo(() => (hasEntries(value) ? JSON.stringify(value, null, 2) : null), [value])
       if (text === null) return null
-      return h('section', { className: 'hv-card' }, h('h3', { className: 'hv-cardTitle' }, title), h('pre', { className: 'hv-code' }, text))
+      // Keep a single selectable text node: JsonTree folds long values and observes each string.
+      return h('section', { className: 'hv-card' },
+        h('h3', { className: 'hv-cardTitle' }, title),
+        h('pre', { className: 'hv-code', role: 'group', 'aria-label': title, tabIndex: 0 }, text))
     }
 
     const Pager = memo(/** @param {{total: number, offset: number, count: number, onOffset: (offset: number) => void, disabled: boolean, t: Translate}} props */ function Pager({ total, offset, count, onOffset, disabled, t }) {
@@ -393,31 +403,15 @@ window.__ModuleLoader__.load({
       return h(
         'nav',
         { className: 'hv-pager' },
-        h(
-          P.Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            disabled: disabled || offset <= 0,
-            onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
-            title: t('page.prev'),
-            'aria-label': t('page.prev'),
-          },
-          h(Glyph, { name: 'prev' }),
-        ),
+        h(IconButton, {
+          icon: 'prev', label: t('page.prev'), disabled: disabled || offset <= 0,
+          onClick: () => onOffset(Math.max(0, offset - PAGE_SIZE)),
+        }),
         h('span', { 'aria-live': 'polite' }, t('page.range', { from: formatCount(from), to: formatCount(to), total: formatCount(total) })),
-        h(
-          P.Button,
-          {
-            variant: 'ghost',
-            size: 'sm',
-            disabled: disabled || offset + count >= total,
-            onClick: () => onOffset(offset + PAGE_SIZE),
-            title: t('page.next'),
-            'aria-label': t('page.next'),
-          },
-          h(Glyph, { name: 'next' }),
-        ),
+        h(IconButton, {
+          icon: 'next', label: t('page.next'), disabled: disabled || offset + count >= total,
+          onClick: () => onOffset(offset + PAGE_SIZE),
+        }),
       )
     })
 
@@ -431,7 +425,7 @@ window.__ModuleLoader__.load({
         h('span', null, t('state.error', { message })),
         onRetry === undefined
           ? null
-          : h(P.Button, { variant: 'outline', size: 'sm', onClick: onRetry, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.retry')),
+          : h(P.Button, { variant: 'outline', size: 'sm', className: 'hv-outline', onClick: onRetry, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.retry')),
         onSettings ? h(P.Button, { variant: 'ghost', size: 'sm', onClick: onSettings }, t('action.openSettings')) : null,
       )
     }
@@ -589,7 +583,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'hv-kvValue hv-kvValue-mono', style: { textAlign: 'left' } }, documentId),
                 h(
                   P.Button,
-                  { variant: 'outline', size: 'sm', onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: 'document', size: 14 }) },
+                  { variant: 'outline', size: 'sm', className: 'hv-outline', onClick: () => onOpenDocument(documentId), icon: h(Glyph, { name: 'document', size: 14 }) },
                   t('action.openDocument'),
                 ),
               ),
@@ -758,11 +752,10 @@ window.__ModuleLoader__.load({
             { className: 'hv-filterTabs', role: 'group', 'aria-label': t('filter.type') },
             TYPE_FILTERS.map((value) =>
               h(
-                'button',
+                P.Pill,
                 {
                   key: value,
-                  type: 'button',
-                  className: `hv-filterTab${type === value ? ' hv-filterTabActive' : ''}`,
+                  active: type === value,
                   'aria-pressed': type === value,
                   onClick: () => setType(value),
                 },
@@ -805,6 +798,7 @@ window.__ModuleLoader__.load({
     /** One document detail: metadata, source text, and the memories it produced. */
     const DocumentDetail = memo(/** @param {{document: MemoryDocument, onViewMemories: (id: string) => void, t: Translate}} props */ function DocumentDetail({ document, onViewMemories, t }) {
       const [expanded, setExpanded] = useState(false)
+      const sourceId = React.useId()
       const text = typeof document.originalText === 'string' ? document.originalText : null
       const long = text !== null && text.length > SOURCE_PREVIEW_CHARS
       const shown = text === null ? null : long && expanded === false ? `${text.slice(0, SOURCE_PREVIEW_CHARS)}…` : text
@@ -824,7 +818,7 @@ window.__ModuleLoader__.load({
           { className: 'hv-actions' },
           h(
             P.Button,
-            { variant: 'outline', size: 'sm', onClick: () => onViewMemories(document.id), icon: h(Glyph, { name: 'memory', size: 14 }) },
+            { variant: 'outline', size: 'sm', className: 'hv-outline', onClick: () => onViewMemories(document.id), icon: h(Glyph, { name: 'memory', size: 14 }) },
             t('action.memoriesOfDocument'),
           ),
         ),
@@ -848,11 +842,14 @@ window.__ModuleLoader__.load({
             : h(
                 'div',
                 null,
-                h('pre', { className: `hv-code${expanded ? ' hv-code-open' : ''}` }, shown),
+                h('pre', { id: sourceId, className: `hv-code${expanded ? ' hv-code-open' : ''}` }, shown),
                 long
                   ? h(
-                      'button',
-                      { type: 'button', className: 'hv-toggle', 'aria-expanded': expanded, onClick: () => setExpanded((value) => !value) },
+                      P.Button,
+                      {
+                        type: 'button', variant: 'ghost', size: 'sm', className: 'hv-toggle',
+                        'aria-expanded': expanded, 'aria-controls': sourceId, onClick: () => setExpanded((value) => !value),
+                      },
                       expanded ? t('doc.showLess') : t('doc.showMore'),
                     )
                   : null,
@@ -1106,7 +1103,7 @@ window.__ModuleLoader__.load({
             empty: h(Empty, {
               glyph: 'page',
               text: t('state.empty.pages'),
-              action: h(P.Button, { variant: 'outline', size: 'sm', onClick: retryTree, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.refresh')),
+              action: h(P.Button, { variant: 'outline', size: 'sm', className: 'hv-outline', onClick: retryTree, icon: h(Glyph, { name: 'refresh', size: 14 }) }, t('action.refresh')),
             }),
             onRetry: retryTree,
             t,
@@ -1146,44 +1143,38 @@ window.__ModuleLoader__.load({
       )
     })
 
-    const VIEWS = ['rendered', 'source']
-
     /** One instruction file: rendered markdown or its source, with where it comes from. */
     const InstructionDetail = memo(/** @param {{file: InstructionFile, t: Translate}} props */ function InstructionDetail({ file, t }) {
       const [view, setView] = useState('rendered')
       const labels = useMarkdownLabels(t)
       const content = typeof file.content === 'string' && file.content.trim() !== '' ? file.content : null
+      const prefix = React.useId()
       let body
-      if (file.tooLarge) body = h('p', { className: 'hv-note' }, t('instructions.tooLargeNote'))
-      else if (content === null) body = h('p', { className: 'hv-note' }, t('state.empty.instruction'))
-      else if (view === 'source') body = h('pre', { className: 'hv-code hv-code-open' }, content)
-      else body = h('div', { className: 'hv-markdown' }, h(P.MarkdownText, { text: content, labels }))
+      if (file.tooLarge || content === null) {
+        body = h('div', { className: 'hv-card' }, h('p', { className: 'hv-note' },
+          t(file.tooLarge ? 'instructions.tooLargeNote' : 'state.empty.instruction')))
+      } else {
+        /** @type {[import('./types/host.js').TabItem, import('./types/host.js').TabItem]} */
+        const items = [
+          { value: 'rendered', label: t('instructions.rendered'), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
+          { value: 'source', label: t('instructions.source'), id: `${prefix}-source`, panelId: `${prefix}-text` },
+        ]
+        body = h(React.Fragment, null,
+          h(P.SegmentedTabs, { items, value: view, onChange: setView, label: t('instructions.view'), className: 'hv-views' }),
+          items.map(({ value, id, panelId }) => h('div', {
+            key: value, id: panelId, role: 'tabpanel', 'aria-labelledby': id, hidden: view !== value, tabIndex: 0, className: 'hv-card',
+          }, view !== value ? null : value === 'source'
+            ? h('pre', { className: 'hv-code hv-code-open' }, content)
+            : h('div', { className: 'hv-markdown' }, h(P.MarkdownText, { text: content, labels })))),
+        )
+      }
       return h(
         'article',
         null,
         h('h2', { className: 'hv-detailName hv-detailName-mono' }, file.displayPath),
         h('div', { className: 'hv-detailMeta' }, h(InstructionTags, { file, t }), h(Meta, { parts: [formatBytes(file.size), h(Time, { value: file.modifiedAt })] })),
         file.duplicateOf === null ? null : h('p', { className: 'hv-lead' }, t('instructions.duplicateOf', { path: file.duplicateOf })),
-        content === null || file.tooLarge
-          ? null
-          : h(
-              'div',
-              { className: 'hv-filterTabs', role: 'group', 'aria-label': t('instructions.view') },
-              VIEWS.map((value) =>
-                h(
-                  'button',
-                  {
-                    key: value,
-                    type: 'button',
-                    className: `hv-filterTab${view === value ? ' hv-filterTabActive' : ''}`,
-                    'aria-pressed': view === value,
-                    onClick: () => setView(value),
-                  },
-                  t(`instructions.${value}`),
-                ),
-              ),
-            ),
-        h('div', { className: 'hv-card' }, body),
+        body,
         h(KeyValues, {
           title: t('detail.details'),
           pairs: [

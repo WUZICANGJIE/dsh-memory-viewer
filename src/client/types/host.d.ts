@@ -16,7 +16,7 @@ export interface Primitives {
   Pill: UIComponent<ButtonHTMLAttributes<HTMLButtonElement> & { active?: boolean }>
   Tooltip: UIComponent<{ label: string; delayMs?: number; focusDelayMs?: number; side?: 'bottom' | 'top' | 'left' | 'right'; portal?: boolean; disabled?: boolean; children?: ReactNode }>
   Menu: UIComponent<{ open: boolean; onClose: () => void; portal?: boolean; autoFocus?: boolean; align?: 'start' | 'end'; selectedId?: string; items: MenuItem[]; onSelect: (id: string) => void; anchor: ReactNode }>
-  SegmentedTabs: UIComponent<{ items: [TabItem, ...TabItem[]]; value: string; onChange: (value: string) => void; label: string; className?: string }>
+  SegmentedTabs: UIComponent<{ items: [TabItem, ...TabItem[]]; value: string; onChange: (value: string) => void; label: string; className?: string; size?: 'sm' | 'md' }>
   StateDot: UIComponent<{ state: 'ongoing' | 'done' | 'error' | 'warning' | 'idle'; size?: number }>
   MarkdownText: UIComponent<{ text: string; labels: { code: { copyLabel: string; copiedLabel: string; toolbarLabels: { codeLabel: string; wrapLabel: string; unwrapLabel: string } }; footnotes: string } }>
   Modal?: UIComponent<{ open: boolean; onClose: () => void; title: string; description?: string; closeLabel?: string; className?: string; footer?: ReactNode; children?: ReactNode }>

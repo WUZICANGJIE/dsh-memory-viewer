@@ -16,7 +16,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true
 afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup() })
 
 const primitives = new Proxy({
-  Button: ({ variant, size, icon, children, ...props }) => h('button', props, icon, children),
+  Button: ({ variant, size, icon, children, ...props }) => h('button', { ...props, 'data-size': size, 'data-variant': variant }, icon, children),
   Input: ({ icon, ...props }) => h('span', null, icon, h('input', props)),
   Tag: ({ children }) => h('span', { 'data-tag': true }, children),
   Pill: ({ active, children, ...props }) => h('button', props, children),
@@ -263,6 +263,48 @@ test('the settings form spans the available plugin column without its own width 
   assert.ok(!style.maxWidth || style.maxWidth === 'none', `unexpected width cap: ${style.maxWidth}`)
 })
 
+for (const [locale, address, bank, remove] of [
+  ['en', 'Hindsight server address', 'Default bank', 'Remove saved token'],
+  ['zh', 'Hindsight 服务器地址', '默认记忆库', '移除保存的令牌'],
+]) {
+  test(`compact ${locale} settings keep token controls visible and put source details in the disclosure`, async () => {
+    const page = await mountSettings({ locale })
+    const body = document.querySelector('.hv-settings-body')
+    const details = body.querySelector('details')
+    assert.equal(page.field('apiUrl').labels[0].textContent, address)
+    assert.equal(page.field('bankId').labels[0].textContent, bank)
+    assert.ok(!body.querySelector('h3'))
+    assert.equal(window.getComputedStyle(body).gap, '24px')
+    assert.equal(details.open, false)
+    assert.ok(details.contains(page.field('apiTokenEnv')))
+    assert.ok(!details.contains(page.button(remove)))
+    assert.equal(page.button(remove).type, 'button')
+    assert.ok(!details.contains(body.querySelector('[role=status]')))
+    const main = body.cloneNode(true)
+    main.querySelector('details').remove()
+    assert.doesNotMatch(main.textContent, /HINDSIGHT_|coding-agent\.json/)
+    assert.match(details.textContent, /HINDSIGHT_API_TOKEN/)
+    assert.match(details.textContent, /~\/\.hindsight\/coding-agent\.json/)
+    assert.match(details.textContent, /http:\/\/file\.test/)
+    for (const field of body.querySelectorAll('input[aria-describedby]')) {
+      for (const id of field.getAttribute('aria-describedby').split(' ')) {
+        const description = document.getElementById(id)
+        assert.ok(description, id)
+        assert.equal(details.contains(description), details.contains(field))
+        assert.ok(!description.querySelector('button'))
+      }
+    }
+  })
+}
+
+test('settings actions follow reading order with the primary submit last', async () => {
+  const page = await mountSettings()
+  await page.type('bankId', 'other')
+  const actions = page.dom.window.document.querySelector('.hv-settings-actions')
+  assert.deepEqual([...actions.querySelectorAll('button')].map(button => button.type), ['button', 'submit'])
+  assert.equal(actions.lastElementChild.textContent, 'Save and test')
+})
+
 test('save writes changed fields under the read revision, stores the token, then tests the saved connection', async () => {
   const page = await mountSettings({ value: { bankId: 'old' } })
   await page.type('apiUrl', ' http://row.test/ ')
@@ -277,6 +319,7 @@ test('save writes changed fields under the read revision, stores the token, then
   assert.ok(page.requests.every((url) => !url.href.includes('new-secret')), 'the token never travels in a viewer route')
   assert.match(page.text(), /Token saved/)
   assert.match(page.text(), /Connected · 2 banks/)
+  assert.equal(document.querySelectorAll('.hv-settings-result[role="status"] [data-state="done"]').length, 2)
   assert.equal(page.dom.window.document.querySelector('datalist')?.children.length, 2, 'banks from the test feed the bank field')
 })
 
@@ -285,6 +328,7 @@ test('an unchanged form only tests, and invalid input is refused before any writ
   await page.click('Save and test')
   assert.equal(page.form.mutations.length, 0)
   assert.match(page.text(), /The server refused the token\./)
+  assert.ok(document.querySelector('.hv-settings-result[role="alert"] [data-state="error"]'))
 
   await page.type('apiUrl', 'ftp://user:pw@x.test')
   await page.type('token', 'HINDSIGHT_API_TOKEN=abc')
@@ -318,6 +362,30 @@ test('a refused credential write keeps the token for another try', async () => {
   assert.equal(page.field('token').value, 'kept-secret')
 })
 
+test('cancelling token removal preserves the draft and collapsed validation still focuses the invalid field', async () => {
+  const page = await mountSettings()
+  await page.type('bankId', 'typed-bank')
+  const remove = page.button('Remove saved token')
+  assert.equal(remove.type, 'button')
+  assert.equal(remove.dataset.size, 'sm')
+  await page.click('Remove saved token')
+  await page.click('Keep editing')
+  assert.ok(!document.querySelector('[role="dialog"]'))
+  const advanced = page.field('apiTokenEnv').closest('details')
+  advanced.open = true
+  await page.type('apiTokenEnv', 'bad name')
+  advanced.open = false
+  await page.click('Save and test')
+  assert.ok(advanced.open)
+  assert.equal(document.activeElement.dataset.field, 'apiTokenEnv')
+  assert.equal(page.field('apiTokenEnv').value, 'bad name')
+  assert.equal(page.field('apiTokenEnv').getAttribute('aria-invalid'), 'true')
+  assert.equal(page.field('bankId').value, 'typed-bank')
+  assert.equal(page.form.mutations.length, 0)
+  assert.equal(page.credentialWrites.length, 0)
+  assert.ok(!page.requests.some(url => url.pathname.endsWith('/check')))
+})
+
 test('the saved token can be removed after confirmation', async () => {
   const page = await mountSettings()
   await page.click('Remove saved token')
@@ -325,6 +393,7 @@ test('the saved token can be removed after confirmation', async () => {
   await page.confirmModal()
   assert.equal(JSON.stringify(page.credentialWrites), JSON.stringify([['unset', 'HINDSIGHT_API_TOKEN']]))
   assert.match(page.text(), /Saved token removed/)
+  assert.ok(document.querySelector('.hv-settings-result[role="status"] [data-state="done"]'))
 })
 
 test('a removal confirmed after the credential name changed elsewhere removes nothing', async () => {

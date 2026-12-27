@@ -18,12 +18,12 @@ afterEach(async () => { for (const cleanup of cleanups.splice(0)) await cleanup(
 
 // Host primitives are substituted; React, DOM reconciliation, keys and effects are real.
 const primitives = new Proxy({
-  Button: ({ variant, size, icon, children, ...props }) => h('button', props, icon, children),
+  Button: ({ variant, size, icon, children, ...props }) => h('button', { ...props, 'data-size': size, 'data-variant': variant }, icon, children),
   Input: ({ icon, ...props }) => h('span', null, icon, h('input', props)),
   Tag: ({ children }) => h('span', null, children),
-  Pill: ({ active, children, ...props }) => h('button', props, children),
-  Tooltip: ({ children }) => children,
-  SegmentedTabs: ({ items, onChange, value, label }) => h('div', { role: 'tablist', 'aria-label': label }, items.map(item => h('button', { key: item.value, id: item.id, role: 'tab', 'aria-controls': item.panelId, 'aria-selected': value === item.value, onClick: () => onChange(item.value) }, item.label))),
+  Pill: ({ active, children, ...props }) => h('button', { ...props, 'data-active': active }, children),
+  Tooltip: ({ label, children }) => React.cloneElement(children, { 'data-tooltip': label }),
+  SegmentedTabs: ({ items, onChange, value, label, className }) => h('div', { className, role: 'tablist', 'aria-label': label }, items.map(item => h('button', { key: item.value, id: item.id, role: 'tab', 'aria-controls': item.panelId, 'aria-selected': value === item.value, onClick: () => onChange(item.value) }, item.label))),
   Menu: ({ anchor, items, onSelect }) => h('div', null, anchor, items.map(item => h('button', { key: item.id, role: 'menuitem', onClick: () => onSelect(item.id) }, item.label))),
   StateDot: ({ state }) => h('span', { 'data-state': state }),
   MarkdownText: ({ text }) => h('div', null, text),
@@ -31,7 +31,7 @@ const primitives = new Proxy({
 
 async function mount({
   savedBank, seenDefault, defaultBank = 'B', bankCount = 2, banksDown = false,
-  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [], createElement = h,
+  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [], createElement = h, documentData = DOCUMENT,
 } = {}) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
   globalThis.window = dom.window
@@ -58,7 +58,7 @@ async function mount({
       case 'memories': body = { items: Array.from({ length: Math.max(0, Math.min(25, total - offset)) }, (_, i) => ({ ...MEMORY, id: `${bank}-m-${offset+i}` })), total }; break
       case 'memory': body = { ...MEMORY, id, documentId: `${bank}-doc` }; break
       case 'documents': body = { items: [{ ...DOCUMENT, id: `${bank}-doc` }], total: 1 }; break
-      case 'document': body = { ...DOCUMENT, id }; break
+      case 'document': body = { ...documentData, id }; break
       case 'pages': body = { roots: pageRoots }; break
       case 'page': body = { ...PAGE, id }; break
       case 'instructions': body = { ...INSTRUCTIONS, cwd: url.searchParams.get('cwd') ?? INSTRUCTIONS.cwd }; break
@@ -148,6 +148,14 @@ test('memo and forwardRef primitive exports are accepted', async () => {
   assert.ok(document.querySelector('#sidebar-icon [data-host-icon]'))
 })
 
+test('the section rail and search frame share a 34px height with inset tabs', async () => {
+  const viewer = await mount()
+  const style = selector => window.getComputedStyle(viewer.active().querySelector(selector))
+  assert.equal(style('[role="tablist"]').height, '34px')
+  assert.equal(style('[role="tab"]').height, '26px')
+  assert.equal(style('.hv-searchField').height, '34px')
+})
+
 test('kept-alive tab headers have unique IDs and point to the correct panels', async () => {
   const viewer = await mount()
   await viewer.click('Documents')
@@ -205,6 +213,31 @@ test('a default bank changed in settings wins once over the remembered bank', as
   assert.equal(settled.last('memories').searchParams.get('bank'), 'A', 'an unchanged default does not override the choice')
 })
 
+test('source expansion stays local and leaves long JSON exact and keyboard scrollable', async () => {
+  const originalText = 'a'.repeat(4000) + '最后一行'
+  const metadata = { 'a.b': ['"quoted"\n', null, { deep: originalText }], rows: Array(250).fill('value') }
+  const viewer = await mount({ documentData: { ...DOCUMENT, originalText, metadata } })
+  await viewer.click('Documents')
+  await viewer.row()
+  const before = viewer.requests.length
+  const detail = viewer.active().querySelector('.hv-detail')
+  for (const [label, expanded] of [['Show all', false], ['Show less', true], ['展开全部', false]]) {
+    if (label === '展开全部') await viewer.setLocale('zh')
+    const toggle = viewer.button(label)
+    assert.equal(toggle.dataset.size, 'sm')
+    assert.equal(toggle.getAttribute('aria-expanded'), String(expanded))
+    const [source, json, retain] = detail.querySelectorAll('pre')
+    assert.equal(toggle.getAttribute('aria-controls'), source.id)
+    assert.equal(source.textContent, expanded ? originalText : `${originalText.slice(0, 4000)}…`)
+    assert.equal(json.textContent, JSON.stringify(metadata, null, 2))
+    assert.equal(json.childElementCount, 0)
+    assert.equal(json.tabIndex, 0)
+    assert.equal(retain.textContent, JSON.stringify(DOCUMENT.retainParams, null, 2))
+    await viewer.click(label)
+  }
+  assert.equal(viewer.requests.length, before)
+})
+
 test('switching banks clears both document detail and document-to-memory handoffs', async () => {
   const viewer = await mount({ savedBank: 'A' })
   await viewer.row()
@@ -219,6 +252,38 @@ test('switching banks clears both document detail and document-to-memory handoff
   await viewer.click('A (60)')
   assert.equal(viewer.last('memories').searchParams.get('document_id'), null)
   assert.equal(viewer.active().querySelector('.hv-docFilter'), null)
+})
+
+test('compact host actions retain localized tooltips and close details without refetching', async () => {
+  const viewer = await mount()
+  await viewer.row()
+  for (const label of ['Refresh', 'Next', 'Close', 'Bank']) {
+    const action = viewer.button(label)
+    assert.equal(action.dataset.size, 'sm', label)
+    assert.equal(action.dataset.variant, 'ghost', label)
+    assert.equal(action.dataset.tooltip, label)
+  }
+  const before = viewer.requests.length
+  await viewer.setLocale('zh')
+  assert.equal(viewer.button('关闭').dataset.tooltip, '关闭')
+  await viewer.click('关闭')
+  assert.ok(!viewer.active().querySelector('.hv-detail'))
+  assert.equal(viewer.requests.length, before)
+})
+
+test('type pills keep pressed and visual states in sync with one request per change', async () => {
+  const viewer = await mount()
+  const group = viewer.active().querySelector('[role="group"][aria-label="Type"]')
+  const start = viewer.requests.length
+  for (const [label, type] of [['World', 'world'], ['World', 'world'], ['All types', null]]) {
+    await viewer.click(label)
+    assert.equal(viewer.last('memories').searchParams.get('type'), type)
+    for (const pill of group.querySelectorAll('button')) {
+      assert.equal(pill.dataset.active, String(pill.textContent === label))
+      assert.equal(pill.getAttribute('aria-pressed'), pill.dataset.active)
+    }
+  }
+  assert.equal(viewer.requests.length - start, 2)
 })
 
 test('filter changes and refreshed totals keep pagination valid in the full panel', async () => {
@@ -411,6 +476,30 @@ test('the instructions tab lists the chain in groups and renders the chosen file
   await viewer.click('~/Projects/other')
   assert.equal(viewer.last('instructions').searchParams.get('cwd'), '/home/u/Projects/other')
   assert.ok(viewer.active().querySelector('.hv-detail'), 'a user-global file stays open across directories')
+})
+
+test('instruction views keep both panel links valid but render only the selected body', async () => {
+  const viewer = await mount()
+  await viewer.click('Instructions')
+  await viewer.row()
+  const before = viewer.requests.length
+  const detail = viewer.active().querySelector('.hv-detail')
+  for (const [label, expected] of [['View', 'Rendered'], ['View', 'Source'], ['视图', '源码']]) {
+    if (label === '视图') await viewer.setLocale('zh')
+    else await viewer.click(expected)
+    const tabs = detail.querySelectorAll(`[role="tablist"][aria-label="${label}"] [role="tab"]`)
+    assert.equal(tabs.length, 2)
+    for (const tab of tabs) {
+      const panel = document.getElementById(tab.getAttribute('aria-controls'))
+      assert.equal(panel?.getAttribute('role'), 'tabpanel')
+      assert.equal(panel.getAttribute('aria-labelledby'), tab.id)
+      const selected = tab.textContent === expected
+      assert.equal(tab.getAttribute('aria-selected'), String(selected))
+      assert.equal(panel.hidden, !selected)
+      assert.equal(panel.textContent, selected ? INSTRUCTIONS.files[0].content : '')
+    }
+  }
+  assert.equal(viewer.requests.length, before)
 })
 
 test('the instructions tab works while Hindsight is unreachable', async () => {

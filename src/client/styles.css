@@ -35,6 +35,12 @@
 .hv-sections,.hv-views{box-sizing:border-box;width:fit-content;max-width:100%;height:34px}
 /* The native rail and indicator share a 4px inset. */
 .hv-sections>[role=tab],.hv-views>[role=tab]{height:26px}
+/* Size each cell for both weights; only the visible label contributes text. */
+.hv-tabLabel{display:inline-grid;white-space:nowrap;text-align:center}
+.hv-tabLabel>span{grid-area:1/1}
+.hv-tabLabel>[aria-hidden]{visibility:hidden;pointer-events:none;font-weight:500}
+[role=tab][aria-selected=true] .hv-tabLabel>[aria-hidden]{font-weight:400}
+.hv-tabLabel>[aria-hidden]::before{content:attr(data-label)}
 .hv-quickSwitch{display:inline-flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:13px;white-space:nowrap}
 /* Section switching is instant: no sliding indicator, no label color fade. */
 .hv-root .hv-sections,.hv-root .hv-sections *{transition:none}

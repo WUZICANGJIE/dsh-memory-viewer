@@ -1329,6 +1329,12 @@ ${description}`)) onConfirm();
 .hv-sections,.hv-views{box-sizing:border-box;width:fit-content;max-width:100%;height:34px}
 /* The native rail and indicator share a 4px inset. */
 .hv-sections>[role=tab],.hv-views>[role=tab]{height:26px}
+/* Size each cell for both weights; only the visible label contributes text. */
+.hv-tabLabel{display:inline-grid;white-space:nowrap;text-align:center}
+.hv-tabLabel>span{grid-area:1/1}
+.hv-tabLabel>[aria-hidden]{visibility:hidden;pointer-events:none;font-weight:500}
+[role=tab][aria-selected=true] .hv-tabLabel>[aria-hidden]{font-weight:400}
+.hv-tabLabel>[aria-hidden]::before{content:attr(data-label)}
 .hv-quickSwitch{display:inline-flex;flex:none;align-items:center;gap:8px;margin-inline-start:auto;color:var(--dsw-alias-label-secondary);font-size:13px;white-space:nowrap}
 /* Section switching is instant: no sliding indicator, no label color fade. */
 .hv-root .hv-sections,.hv-root .hv-sections *{transition:none}
@@ -1863,6 +1869,14 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
       const SOURCE_PREVIEW_CHARS = 4e3;
       const TABS = ["memories", "documents", "pages", "instructions"];
       const BANK_TABS = /* @__PURE__ */ new Set(["memories", "documents", "pages"]);
+      function tabLabel(label) {
+        return h(
+          "span",
+          { className: "hv-tabLabel" },
+          h("span", null, label),
+          h("span", { "aria-hidden": true, "data-label": label })
+        );
+      }
       const { useApi, useDebounced, usePaging, usePageBounds } = createDataHooks(React);
       function scrollTop(ref) {
         const element = ref.current;
@@ -2791,8 +2805,8 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
             ));
           } else {
             const items = [
-              { value: "rendered", label: t("instructions.rendered"), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
-              { value: "source", label: t("instructions.source"), id: `${prefix}-source`, panelId: `${prefix}-text` }
+              { value: "rendered", label: tabLabel(t("instructions.rendered")), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
+              { value: "source", label: tabLabel(t("instructions.source")), id: `${prefix}-source`, panelId: `${prefix}-text` }
             ];
             body = h(
               React.Fragment,
@@ -2934,7 +2948,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
           const tabListId = React.useId();
           const tabItems = useMemo(() => {
-            const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
+            const tabItem = (id) => ({ value: id, label: tabLabel(t(`tab.${id}`)), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
             return (
               /** @type {[import('./types/host.js').TabItem, ...import('./types/host.js').TabItem[]]} */
               [tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)]

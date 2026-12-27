@@ -50,6 +50,14 @@ window.__ModuleLoader__.load({
     /** Tabs that read a Hindsight bank; the others work without one. */
     const BANK_TABS = new Set(['memories', 'documents', 'pages'])
 
+    /** @param {string} label */
+    function tabLabel(label) {
+      return h('span', { className: 'hv-tabLabel' },
+        h('span', null, label),
+        h('span', { 'aria-hidden': true, 'data-label': label }),
+      )
+    }
+
     // ------------------------------------------------------------------ api ---
 
     const { useApi, useDebounced, usePaging, usePageBounds } = createDataHooks(React)
@@ -1156,8 +1164,8 @@ window.__ModuleLoader__.load({
       } else {
         /** @type {[import('./types/host.js').TabItem, import('./types/host.js').TabItem]} */
         const items = [
-          { value: 'rendered', label: t('instructions.rendered'), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
-          { value: 'source', label: t('instructions.source'), id: `${prefix}-source`, panelId: `${prefix}-text` },
+          { value: 'rendered', label: tabLabel(t('instructions.rendered')), id: `${prefix}-rendered`, panelId: `${prefix}-markdown` },
+          { value: 'source', label: tabLabel(t('instructions.source')), id: `${prefix}-source`, panelId: `${prefix}-text` },
         ]
         body = h(React.Fragment, null,
           h(P.SegmentedTabs, { items, value: view, onChange: setView, label: t('instructions.view'), className: 'hv-views' }),
@@ -1338,7 +1346,7 @@ window.__ModuleLoader__.load({
       const tabListId = React.useId()
       const tabItems = useMemo(() => {
         /** @param {string} id */
-        const tabItem = (id) => ({ value: id, label: t(`tab.${id}`), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` })
+        const tabItem = (id) => ({ value: id, label: tabLabel(t(`tab.${id}`)), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` })
         return /** @type {[import('./types/host.js').TabItem, ...import('./types/host.js').TabItem[]]} */ ([tabItem(TABS[0]), ...TABS.slice(1).map(tabItem)])
       }, [tabListId, panelPrefix, t])
       const menuItems = useMemo(

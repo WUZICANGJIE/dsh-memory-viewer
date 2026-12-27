@@ -156,6 +156,26 @@ test('the section rail and search frame share a 34px height with inset tabs', as
   assert.equal(style('.hv-searchField').height, '34px')
 })
 
+test('section and view tabs reserve the alternate weight without duplicating their labels', async () => {
+  const viewer = await mount()
+  await viewer.click('Instructions')
+  await viewer.row()
+  for (const locale of ['en', 'zh']) {
+    if (locale === 'zh') await viewer.setLocale(locale)
+    const tabs = viewer.active().querySelectorAll('[role="tab"]')
+    assert.equal(tabs.length, 6)
+    for (const tab of tabs) {
+      const reserve = tab.querySelector('[aria-hidden="true"][data-label]')
+      assert.equal(reserve?.dataset.label, tab.textContent)
+      assert.equal(reserve.textContent, '')
+      const style = window.getComputedStyle(reserve)
+      assert.equal(style.visibility, 'hidden')
+      assert.equal(style.fontWeight, tab.getAttribute('aria-selected') === 'true' ? '400' : '500')
+      assert.equal(window.getComputedStyle(reserve.parentElement).display, 'inline-grid')
+    }
+  }
+})
+
 test('kept-alive tab headers have unique IDs and point to the correct panels', async () => {
   const viewer = await mount()
   await viewer.click('Documents')

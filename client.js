@@ -1426,11 +1426,16 @@ ${description}`)) onConfirm();
 @container hv (width<=400px){.hv-detail{--gutter:16px}}
 @container hv-list (width<=500px){
   .hv-pageContent{padding-inline:16px}
-  .hv-sections>[role=tab]{padding-inline:0;font-size:12px}
+  .hv-sections>[role=tab]{padding-inline:6px;font-size:12px}
 }
 @container hv-list (width<=360px){
   .hv-pageContent{padding-inline:12px}
   .hv-sections>[role=tab]{letter-spacing:-.25px}
+}
+/* Keep all four equal cells and the native indicator inside the 280px pane. */
+@container hv-list (width<320px){
+  .hv-sectionRow{margin-inline:-6px}
+  .hv-sections>[role=tab]{font-size:11px;letter-spacing:-.4px}
 }
 @media (prefers-reduced-motion:reduce){
   .hv-root *,.hv-root *::before{animation-duration:.001ms!important;animation-iteration-count:1!important;transition:none!important}

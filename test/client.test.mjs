@@ -156,6 +156,16 @@ test('the section rail and search frame share a 34px height with inset tabs', as
   assert.equal(style('.hv-searchField').height, '34px')
 })
 
+test('narrow section tabs reserve horizontal space around the longest label', async () => {
+  // JSDOM does not evaluate container queries. Check the compact rail rule directly.
+  const css = await readFile(new URL('../src/client/styles.css', import.meta.url), 'utf8')
+  const compact = css.match(/@container hv-list \(width<=500px\)\{([\s\S]*?)\n\}/)?.[1]
+  const inset = compact?.match(/\.hv-sections>\[role=tab\]\{[^}]*padding-inline:([\d.]+)/)?.[1]
+  assert.ok(Number(inset) > 0, 'Instructions should not touch the selected indicator')
+  const smallest = css.match(/@container hv-list \(width<320px\)\{([\s\S]*?)\n\}/)?.[1]
+  assert.match(smallest ?? '', /\.hv-sections>\[role=tab\]\{[^}]*font-size:11px/, 'fit all four labels at 280px')
+})
+
 test('section and view tabs reserve the alternate weight without duplicating their labels', async () => {
   const viewer = await mount()
   await viewer.click('Instructions')

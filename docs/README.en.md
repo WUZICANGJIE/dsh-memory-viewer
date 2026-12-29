@@ -6,7 +6,7 @@ See what Hindsight remembers, check the source documents and browse pages in the
 
 ![Memory list and detail view with sample records](images/overview.png)
 
-## Install
+## Install (DSH Web 0.4)
 
 You need a DSH owner session to view content, even on localhost.
 
@@ -14,11 +14,11 @@ You need a DSH owner session to view content, even on localhost.
 dsh plugin --profile web add dsh-memory-viewer
 ```
 
-Restart DSH and reload the page.
+Reload DSH Web.
 
 ## Get started
 
-1. Open **Plugins → Memory Viewer → Settings** or click the gear in the **Memory** panel. Older DSH versions show the form directly on the plugin details page. Set the Hindsight URL, API token and default bank if needed. Click **Save and test**.
+1. Open **Plugins → Memory Viewer → Settings** or click the gear in the **Memory** panel. Set the Hindsight URL, API token and default bank if needed. Click **Save and test**.
 2. Open **Memory** in the sidebar and select a record. You can also read workspace files such as `AGENTS.md` under **Instructions** without connecting to Hindsight.
 
 ## What do the switch and icon mean?

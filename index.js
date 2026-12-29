@@ -713,11 +713,16 @@ function lookup(rules, cwd) {
 
 // Only stat markers above a registry path. Never run git, read repository
 // contents or follow worktree pointers, bare layouts or external fallback roots.
-async function ordinaryRepo(path) {
-  const marker = path => lstat(path).catch(error => {
-    if (isMissingFile(error)) return null
-    throw error
-  })
+async function ordinaryRepo(path, probes) {
+  function marker(file) {
+    if (!probes.has(file)) {
+      probes.set(file, lstat(file).catch(error => {
+        if (isMissingFile(error)) return null
+        throw error
+      }))
+    }
+    return probes.get(file)
+  }
   try {
     for (let dir = path; ; dir = dirname(dir)) {
       const git = await marker(join(dir, '.git'))
@@ -733,7 +738,7 @@ async function ordinaryRepo(path) {
   }
 }
 
-async function workspaceEnabled(config, path) {
+async function workspaceEnabled(config, path, probes) {
   if (!config || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return null
   if (config.disabled) return false
   const cwd = comparablePath(normalize(path))
@@ -748,7 +753,7 @@ async function workspaceEnabled(config, path) {
     (!section && config.paths.length) || (!mapped && config.mapped.length && config.bankRules)
   )
   if (needsRepo || fallback) {
-    const repo = await ordinaryRepo(path)
+    const repo = await ordinaryRepo(path, probes)
     if (repo === null || (needsRepo && !repo)) return repo
   }
   if (needsOptIn) return false
@@ -764,16 +769,14 @@ async function listWorkspacePolicy(ctx, readFileConfig, noteFailure) {
     const rows = await registry?.list?.()
     if (!Array.isArray(rows) || rows.length === 0) return []
     const config = workspaceConfig(await readFileConfig(noteFailure))
+    // Concurrent workspaces can share ancestor markers, but only within this request.
+    const probes = new Map()
     const results = await Promise.all(rows.map(async row => {
       const workspaceId = row?.id
       if (typeof workspaceId !== 'string' || !workspaceId.trim() || /[\/\\\0]/.test(workspaceId)) return null
       try {
-        // DSH 0.4 stores the main directory on the environment. A failed
-        // lookup is unknown, not permission to reuse a legacy path.
-        const path = typeof registry.environments?.mainDirectory === 'function'
-          ? registry.environments.mainDirectory(row.defaultEnvironmentId)
-          : row.path
-        return { workspaceId, enabled: await workspaceEnabled(config, path) }
+        const path = registry.environments.mainDirectory(row.defaultEnvironmentId)
+        return { workspaceId, enabled: await workspaceEnabled(config, path, probes) }
       } catch {
         return { workspaceId, enabled: null }
       }

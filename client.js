@@ -1650,6 +1650,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
     const locked = !!bundle.readOnlyReason || typeof manager.setBundleEnabled !== "function";
     return { enabled: bundle.enabled, status, locked, busy: false, failed: false };
   }
+  var sameStatus = (a, b) => a === b || !!a && !!b && a.enabled === b.enabled && a.status === b.status && a.locked === b.locked && a.busy === b.busy && a.failed === b.failed;
   function quickStore(ctx) {
     const manager = ctx.remote.pluginManager;
     const generation = ctx.connection.generation;
@@ -1657,6 +1658,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
     let state = null;
     let revision = 0;
     function publish(next) {
+      if (sameStatus(state, next)) return;
       state = next;
       for (const notify of listeners) notify();
     }
@@ -1782,7 +1784,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           return () => node?.remove();
         }, [visible]);
         const reload = JSON.stringify([workspaceId, workspace?.path]);
-        const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload });
+        const result = useApi(ROUTES.workspacePolicy, visible && state.status === "active" ? {} : null, { reload });
         const rows = result.current && !result.loading ? result.data?.workspaces : null;
         let status = state?.status ?? "unknown";
         if (status === "active") {

@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-viewer",
-  "version": "0.3.6",
+  "version": "0.3.7",
   "type": "module",
   "description": "Browse Hindsight memories, documents, pages and agent instructions, and toggle the Hindsight integration.",
   "exports": {
@@ -61,7 +61,8 @@
     "typescript": "^5.9.3"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.4.0-rc.1"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "~3.19.0"

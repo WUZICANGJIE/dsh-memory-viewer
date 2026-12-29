@@ -27,6 +27,9 @@ async function readStatus(manager) {
   return { enabled: bundle.enabled, status, locked, busy: false, failed: false }
 }
 
+const sameStatus = (a, b) => a === b || (!!a && !!b &&
+  a.enabled === b.enabled && a.status === b.status && a.locked === b.locked && a.busy === b.busy && a.failed === b.failed)
+
 /** One snapshot shared by all slot instances, scoped to a single Host connection.
  * @param {QuickServices} ctx
  */
@@ -38,6 +41,7 @@ function quickStore(ctx) {
   let state = null
   let revision = 0
   function publish(next) {
+    if (sameStatus(state, next)) return
     state = next
     for (const notify of listeners) notify()
   }
@@ -150,7 +154,7 @@ export function createQuickControls(React, resolve, Switch, Icon) {
       // The projected main directory can change without a new workspace ID.
       // Use it only for invalidation; policy requests carry no client paths.
       const reload = JSON.stringify([workspaceId, workspace?.path])
-      const result = useApi(ROUTES.workspacePolicy, visible ? {} : null, { reload })
+      const result = useApi(ROUTES.workspacePolicy, visible && state.status === 'active' ? {} : null, { reload })
       const rows = result.current && !result.loading ? result.data?.workspaces : null
       let status = state?.status ?? 'unknown'
       if (status === 'active') {

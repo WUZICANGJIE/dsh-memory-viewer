@@ -321,3 +321,24 @@ test('a failed readback does not silently drop the switch after an explicit writ
   assert.match(toggle().title, /failed|unknown/i)
   assert.match(badge().title, /unknown/i)
 })
+
+test('hero skips workspace-policy requests while Hindsight is off and fetches once enabled', async () => {
+  const { bundle, plugin, pluginManager, render, requests } = await mount({
+    manager: {
+      listBundles: async () => ok([{ name, installed: true, availability: 'profile', enabled: false, rows: [{ moduleName, entryId: undefined }] }]),
+      listPlugins: async () => ok([]),
+    },
+  })
+  bundle.enabled = false
+  await render({ draft: 'A' })
+  assert.equal(badge()?.dataset.enabled, 'false')
+  assert.match(badge()?.title ?? '', /off globally/i)
+  await render({ draft: 'B' })
+  assert.equal(requests.length, 0, 'no workspace-policy requests while Hindsight is off')
+  pluginManager.listBundles = async () => ok([bundle])
+  pluginManager.listPlugins = async () => ok([plugin])
+  await act(async () => toggle().click())
+  assert.equal(requests.length, 1, 'enabling Hindsight triggers one workspace-policy request')
+  assert.equal(badge()?.dataset.enabled, 'false')
+  assert.match(badge()?.title ?? '', /disabled for this workspace/i)
+})

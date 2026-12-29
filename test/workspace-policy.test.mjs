@@ -1,5 +1,7 @@
 import test, { beforeEach } from 'node:test'
+import fs from 'node:fs'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
@@ -92,7 +94,20 @@ test('a failed registry never leaks raw errors to the response or warning', asyn
 
 async function policy(t, config, rows = [workspace('one')]) {
   await writeFile(t.policyFile, JSON.stringify({ apiToken: 'private-token', apiUrl: 'https://private.invalid', ...config }))
-  const host = mount(t, () => rows)
+  const paths = new Map()
+  const records = rows.map(row => {
+    if (!row || typeof row !== 'object') return row
+    const envId = row.defaultEnvironmentId ?? `env-${row.id}`
+    if ('path' in row) paths.set(envId, row.path)
+    return { id: row.id, defaultEnvironmentId: envId, title: row.title, sessionIds: row.sessionIds }
+  })
+  const environments = {
+    mainDirectory(id) {
+      if (!paths.has(id)) throw new Error('unknown environment')
+      return paths.get(id)
+    },
+  }
+  const host = mount(t, () => records, environments)
   const { status, body } = await host.request('workspace-policy?path=/untrusted&bank=viewer-bank')
   assert.equal(status, 200)
   return body.workspaces
@@ -206,9 +221,27 @@ test('only ambiguous worktree fallback is unknown, not direct matches or explici
 })
 
 test('bad registry paths stay unknown without hiding other IDs or exposing path-like IDs', async t => {
-  const rows = [workspace('ok'), { id: 'missing' }, workspace('relative', 'not-absolute'),
-    workspace('/private/path'), { id: 'failed', get path() { throw new Error('private workspace') } }]
-  assert.deepEqual(await policy(t, {}, rows), [
+  await writeFile(t.policyFile, JSON.stringify({}))
+  const paths = new Map([
+    ['env-ok', join(base, 'ok')],
+    ['env-relative', 'not-absolute'],
+    ['env-path-id', join(base, 'ok')],
+  ])
+  const rows = [
+    { id: 'ok', defaultEnvironmentId: 'env-ok' },
+    { id: 'missing', defaultEnvironmentId: 'env-missing' },
+    { id: 'relative', defaultEnvironmentId: 'env-relative' },
+    { id: '/private/path', defaultEnvironmentId: 'env-path-id' },
+    { id: 'failed', get defaultEnvironmentId() { throw new Error('private workspace') } },
+  ]
+  const environments = {
+    mainDirectory(id) {
+      if (!paths.has(id)) throw new Error('unknown environment')
+      return paths.get(id)
+    },
+  }
+  const host = mount(t, () => rows, environments)
+  assert.deepEqual((await host.request('workspace-policy')).body.workspaces, [
     { workspaceId: 'ok', enabled: true }, { workspaceId: 'missing', enabled: null },
     { workspaceId: 'relative', enabled: null }, { workspaceId: 'failed', enabled: null },
   ])
@@ -234,4 +267,78 @@ test('native ctx.workspaceRegistry IDs survive a JSON parse error, without retur
   assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
     ['[memory-viewer] purpose=workspacePolicy stage=config code=invalid'],
   ])
+})
+
+test('missing or non-function environments.mainDirectory never falls back to legacy row.path', async t => {
+  const allowed = join(base, 'allowed')
+  await writeFile(t.policyFile, JSON.stringify({ resolveWorktrees: false }))
+  let pathReads = 0
+  const legacyRow = {
+    id: 'legacy',
+    defaultEnvironmentId: 'env-1',
+    get path() { pathReads++; return allowed },
+  }
+  for (const environments of [undefined, {}, { mainDirectory: 'not-a-function' }]) {
+    const host = mount(t, () => [legacyRow], environments)
+    assert.deepEqual((await host.request('workspace-policy')).body, {
+      workspaces: [{ workspaceId: 'legacy', enabled: null }],
+    })
+  }
+  assert.equal(pathReads, 0, 'legacy row.path must never be read')
+})
+
+test('workspace-policy deduplicates shared directories and ancestor lstat probes within one request', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'workspace-policy-dedup-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const excluded = join(dir, 'excluded')
+  const plainParent = join(dir, 'a', 'b', 'plain')
+  const repo = join(dir, 'a', 'b', 'repo')
+  const repoPkgA = join(repo, 'packages', 'a')
+  const repoPkgB = join(repo, 'packages', 'b')
+  await mkdir(excluded, { recursive: true })
+  await mkdir(join(repo, '.git'), { recursive: true })
+  await mkdir(repoPkgA, { recursive: true })
+  await mkdir(repoPkgB, { recursive: true })
+
+  const envPaths = new Map()
+  const rows = []
+  for (let i = 0; i < 6; i++) {
+    const sub = join(plainParent, `p-${i}`)
+    await mkdir(sub, { recursive: true })
+    rows.push({ id: `plain-${i}`, defaultEnvironmentId: `env-p-${i}` })
+    envPaths.set(`env-p-${i}`, sub)
+  }
+  for (let i = 0; i < 4; i++) {
+    rows.push({ id: `shared-${i}`, defaultEnvironmentId: `env-s-${i}` })
+    envPaths.set(`env-s-${i}`, repoPkgA)
+  }
+  rows.push({ id: 'repo-b', defaultEnvironmentId: 'env-b' })
+  envPaths.set('env-b', repoPkgB)
+  rows.push({ id: 'ex', defaultEnvironmentId: 'env-ex' })
+  envPaths.set('env-ex', excluded)
+
+  await writeFile(t.policyFile, JSON.stringify({ paths: { [excluded]: { disabled: true } } }))
+  const environments = { mainDirectory: id => envPaths.get(id) }
+  const host = mount(t, () => rows, environments)
+
+  const seenPaths = new Map()
+  const origLstat = fs.promises.lstat
+  const spy = t.mock.method(fs.promises, 'lstat', function (...args) {
+    const key = String(args[0])
+    seenPaths.set(key, (seenPaths.get(key) ?? 0) + 1)
+    return origLstat.apply(this, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+
+  const res = await host.request('workspace-policy')
+  assert.equal(res.status, 200)
+  assert.deepEqual(res.body.workspaces, [
+    ...Array.from({ length: 6 }, (_, i) => ({ workspaceId: `plain-${i}`, enabled: true })),
+    ...Array.from({ length: 4 }, (_, i) => ({ workspaceId: `shared-${i}`, enabled: true })),
+    { workspaceId: 'repo-b', enabled: true },
+    { workspaceId: 'ex', enabled: false },
+  ])
+  const duplicates = [...seenPaths.entries()].filter(([, count]) => count > 1)
+  assert.deepEqual(duplicates, [], `expected each marker path to be lstat'd once per request, got duplicates: ${JSON.stringify(duplicates)}`)
 })

@@ -4,10 +4,11 @@
 /** @typedef {(control: import('./types/host.js').PanelSwitch | null) => void} SetSwitch */
 
 import { ROUTES } from '../../shared/routes.js'
-import { createDataHooks } from './data.js'
 
 const BUNDLE = '@vectorize-io/hindsight-coding-agents'
 const MODULE = `${BUNDLE}/dsh`
+/** @type {import('./data.js').Params} */
+const EMPTY_PARAMS = {}
 
 /** @param {QuickServices['remote']['pluginManager']} manager */
 async function readStatus(manager) {
@@ -110,14 +111,14 @@ function attachBadge(marker) {
  * @param {import('./types/host.js').HostRequire} resolve
  * @param {NonNullable<import('./types/host.js').Primitives['Switch']>} Switch
  * @param {import('./types/host.js').Icon} Icon
+ * @param {ReturnType<typeof import('./data.js').createDataHooks>['useApi']} useApi
  */
-export function createQuickControls(React, resolve, Switch, Icon) {
+export function createQuickControls(React, resolve, Switch, Icon, useApi) {
   let createPortal
   try { createPortal = resolve('react-dom')?.createPortal } catch { return null }
   if (typeof createPortal !== 'function') return null
   const portal = createPortal
   const h = React.createElement
-  const { useApi } = createDataHooks(React)
 
   /** @param {ClientContext & QuickServices} child @param {Translate} t @param {SetSwitch} setSwitch */
   function install(child, t, setSwitch) {
@@ -154,7 +155,7 @@ export function createQuickControls(React, resolve, Switch, Icon) {
       // The projected main directory can change without a new workspace ID.
       // Use it only for invalidation; policy requests carry no client paths.
       const reload = JSON.stringify([workspaceId, workspace?.path])
-      const result = useApi(ROUTES.workspacePolicy, visible && state.status === 'active' ? {} : null, { reload })
+      const result = useApi(ROUTES.workspacePolicy, visible && state.status === 'active' ? EMPTY_PARAMS : null, { reload })
       const rows = result.current && !result.loading ? result.data?.workspaces : null
       let status = state?.status ?? 'unknown'
       if (status === 'active') {
@@ -181,7 +182,10 @@ export function createQuickControls(React, resolve, Switch, Icon) {
   /** @param {ClientContext} ctx @param {Translate} t @param {SetSwitch} setSwitch */
   return (ctx, t, setSwitch) => {
     ctx.inject?.(['slots', 'connection', 'remote', 'remote.pluginManager', 'remoteAccess'], child => {
-      child.remoteAccess.whenAccess('pluginManager/listBundles', () => install(child, t, setSwitch))
+      child.effect(
+        () => child.remoteAccess.whenAccess('pluginManager/listBundles', () => install(child, t, setSwitch)),
+        'memory-viewer: quick controls',
+      )
     })
   }
 }

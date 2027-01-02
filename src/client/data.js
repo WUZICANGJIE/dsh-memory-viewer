@@ -222,9 +222,10 @@ export function createDataHooks(React) {
   function useDebounced(value, delay) {
     const [settled, setSettled] = useState(value)
     useEffect(() => {
+      if (Object.is(settled, value)) return
       const timer = setTimeout(() => setSettled(value), delay)
       return () => clearTimeout(timer)
-    }, [value, delay])
+    }, [value, delay, settled])
     return settled
   }
 

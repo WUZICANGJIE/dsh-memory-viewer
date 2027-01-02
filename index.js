@@ -186,45 +186,52 @@ function createSettingsReader(config, getCredentials) {
     return { value: '', source: 'none', detail: null }
   }
 
-  const read = async (noteFailure, row = snapshotRow()) => {
+  const readWithFile = async (noteFailure, row, credentials) => {
     // Snapshot all volatile row fields together before awaiting async I/O so a
     // concurrent settings save cannot pair an old token with a new server URL.
     const ref = tokenRef(row.apiTokenEnv)
     const filePromise = readFileConfig(noteFailure)
-    const credentials = getCredentials(noteFailure)
     /** @type {Record<string, any> | null} */
     let file
     /** @type {{value?: unknown, source?: unknown} | undefined} */
     let hit
     if (credentials !== undefined) {
       // A failing credential provider falls through to the legacy and file layers.
-      ;[file, hit] = await Promise.all([
-        filePromise,
-        Promise.resolve().then(() => credentials.resolve(ref)).catch(() => {
+      const resolveToken = async () => {
+        try {
+          return await credentials.resolve(ref)
+        } catch {
           noteFailure('credentials', 'resolve')
           return undefined
-        }),
-      ])
+        }
+      }
+      ;[file, hit] = await Promise.all([filePromise, resolveToken()])
     } else {
       file = await filePromise
     }
     const { apiUrl, bankId } = locate(file, row)
     const token = finishToken(file, ref, row.apiToken, credentials !== undefined, hit)
     return {
-      apiUrl: apiUrl.value,
-      apiToken: token.value,
-      bankId: bankId.value,
-      tokenRef: ref,
-      sources: { apiUrl: apiUrl.source, bankId: bankId.source, apiToken: token.source, apiTokenDetail: token.detail },
+      file,
+      settings: {
+        apiUrl: apiUrl.value,
+        apiToken: token.value,
+        bankId: bankId.value,
+        tokenRef: ref,
+        sources: { apiUrl: apiUrl.source, bankId: bankId.source, apiToken: token.source, apiTokenDetail: token.detail },
+      },
     }
   }
 
-  /** What the settings page shows from this request's resolved settings.
+  const read = async (noteFailure, row = snapshotRow()) =>
+    (await readWithFile(noteFailure, row, getCredentials(noteFailure))).settings
+
+  /** What the settings page shows from this request's resolved settings and config file snapshot.
+   * @param {Record<string, any> | null} file
    * @param {Awaited<ReturnType<typeof read>>} effective
-   * @param {ReturnType<typeof snapshotRow>} [row]
+   * @param {ReturnType<typeof snapshotRow>} row
    */
-  const describe = async (noteFailure, effective, row = snapshotRow()) => {
-    const file = await readFileConfig(noteFailure)
+  const describe = (file, effective, row) => {
     const fallback = locate(file, null)
     return {
       values: { apiUrl: row.apiUrl, apiTokenEnv: row.apiTokenEnv, bankId: row.bankId },
@@ -234,7 +241,7 @@ function createSettingsReader(config, getCredentials) {
       configFile: { path: tildePath(configPath()), found: file !== null },
     }
   }
-  return Object.assign(read, { describe, snapshotRow, tokenRef, readFileConfig })
+  return Object.assign(read, { readWithFile, describe, snapshotRow, tokenRef, readFileConfig })
 }
 
 // ------------------------------------------------------------------- upstream ---
@@ -651,6 +658,8 @@ function envFlag(value) {
   return ['1', 'true', 'yes', 'on'].includes(value.trim().toLowerCase())
 }
 
+const PATH_RULE_TRAILING_SEP = process.platform === 'win32' ? /\\+$/ : /\/+$/
+
 function workspaceConfig(file) {
   if (!file) return null
   const dsh = file.harnesses?.dsh
@@ -675,11 +684,21 @@ function workspaceConfig(file) {
   if (Object.values(raw.mapPathToBank ?? {}).some(value => typeof value !== 'string' || !value)) return null
   const paths = { ...file.paths, ...dsh?.paths }
   const banks = { ...file.banks, ...dsh?.banks }
-  for (const section of [...Object.values(paths), ...Object.values(banks)]) {
-    if (!record(section) || (section.disabled !== undefined && typeof section.disabled !== 'boolean')) return null
+  const validSections = map => {
+    for (const section of Object.values(map)) {
+      if (!record(section) || (section.disabled !== undefined && typeof section.disabled !== 'boolean')) return false
+    }
+    return true
   }
+  if (!validSections(paths) || !validSections(banks)) return null
   const dynamic = raw.dynamicBankId ?? !raw.bankId
-  const optIn = (raw.optInPaths ?? []).filter(path => typeof path === 'string' && path.trim())
+  const home = homedir()
+  const optInEntries = []
+  if (raw.optInPaths !== undefined) {
+    for (const path of raw.optInPaths) {
+      if (typeof path === 'string' && path.trim()) optInEntries.push([path, true])
+    }
+  }
   return {
     disabled: raw.disabled,
     bankId: dynamic ? null : (raw.bankId || 'coding'),
@@ -688,9 +707,9 @@ function workspaceConfig(file) {
     requireGitRepo: raw.requireGitRepo,
     resolveWorktrees: raw.resolveWorktrees ?? true,
     optInOnly: raw.optInOnly,
-    optIn: pathRules(Object.fromEntries(optIn.map(path => [path, true]))),
-    mapped: pathRules(raw.mapPathToBank ?? {}),
-    paths: pathRules(paths),
+    optIn: pathRules(optInEntries, home),
+    mapped: pathRules(Object.entries(raw.mapPathToBank ?? {}), home),
+    paths: pathRules(Object.entries(paths), home),
   }
 }
 
@@ -699,49 +718,66 @@ function comparablePath(path) {
   return process.platform === 'win32' ? nfc.toLowerCase() : nfc
 }
 
-function pathRules(map) {
-  return Object.entries(map).map(([key, value]) => {
-    const path = key === '~' || key.startsWith('~/') ? join(homedir(), key.slice(1)) : key
-    const dir = normalize(path).replace(process.platform === 'win32' ? /\\+$/ : /\/+$/, '')
-    return { dir: comparablePath(dir), length: dir.length, value }
+function pathRules(entries, home) {
+  return entries.map(([key, value]) => {
+    const path = key === '~' || key.startsWith('~/') ? join(home, key.slice(1)) : key
+    const dir = comparablePath(normalize(path).replace(PATH_RULE_TRAILING_SEP, ''))
+    return { dir, prefix: dir + sep, length: dir.length, value }
   }).sort((a, b) => b.length - a.length)
 }
 
 function lookup(rules, cwd) {
-  return rules.find(({ dir }) => cwd === dir || cwd.startsWith(dir + sep))?.value
+  for (let i = 0; i < rules.length; i++) {
+    const rule = rules[i]
+    if (cwd === rule.dir || cwd.startsWith(rule.prefix)) return rule.value
+  }
+  return undefined
 }
 
 // Only stat markers above a registry path. Never run git, read repository
 // contents or follow worktree pointers, bare layouts or external fallback roots.
-async function ordinaryRepo(path, probes) {
-  function marker(file) {
-    if (!probes.has(file)) {
-      probes.set(file, lstat(file).catch(error => {
-        if (isMissingFile(error)) return null
-        throw error
-      }))
+function ordinaryRepo(dir, repos, signal) {
+  let pending = repos.get(dir)
+  if (pending !== undefined) return pending
+  const marker = async (file) => {
+    if (signal?.aborted) return undefined
+    try {
+      return await lstat(file)
+    } catch (error) {
+      if (isMissingFile(error)) return null
+      throw error
     }
-    return probes.get(file)
   }
-  try {
-    for (let dir = path; ; dir = dirname(dir)) {
+  pending = (async () => {
+    try {
       const git = await marker(join(dir, '.git'))
+      if (git === undefined) return null
       if (git) {
-        if (!git.isDirectory() || await marker(join(dir, '.git', 'commondir'))) return null
-        return true
+        if (!git.isDirectory()) return null
+        const commondir = await marker(join(dir, '.git', 'commondir'))
+        return commondir === null ? true : null
       }
-      if (await marker(join(dir, 'HEAD'))) return null
-      if (dirname(dir) === dir) return process.env.CLAUDE_PROJECT_DIR ? null : false
+      const head = await marker(join(dir, 'HEAD'))
+      if (head !== null) return null
+      const parent = dirname(dir)
+      if (parent === dir) return process.env.CLAUDE_PROJECT_DIR ? null : false
+      return await ordinaryRepo(parent, repos, signal)
+    } catch {
+      return null
     }
-  } catch {
-    return null
-  }
+  })()
+  repos.set(dir, pending)
+  return pending
 }
 
-async function workspaceEnabled(config, path, probes) {
+async function workspaceEnabled(config, path, repos, signal) {
   if (!config || typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) return null
   if (config.disabled) return false
-  const cwd = comparablePath(normalize(path))
+  const normalized = normalize(path)
+  const canonical = normalized.length > 1 && dirname(normalized) !== normalized
+    ? normalized.replace(PATH_RULE_TRAILING_SEP, '')
+    : normalized
+  const cwd = comparablePath(canonical)
   const mapped = lookup(config.mapped, cwd)
   const section = lookup(config.paths, cwd)
   const needsOptIn = config.optInOnly && !mapped && !lookup(config.optIn, cwd)
@@ -753,7 +789,7 @@ async function workspaceEnabled(config, path, probes) {
     (!section && config.paths.length) || (!mapped && config.mapped.length && config.bankRules)
   )
   if (needsRepo || fallback) {
-    const repo = await ordinaryRepo(path, probes)
+    const repo = await ordinaryRepo(canonical, repos, signal)
     if (repo === null || (needsRepo && !repo)) return repo
   }
   if (needsOptIn) return false
@@ -763,26 +799,37 @@ async function workspaceEnabled(config, path, probes) {
   return !(bank?.disabled ?? section?.disabled)
 }
 
-async function listWorkspacePolicy(ctx, readFileConfig, noteFailure) {
+async function listWorkspacePolicy(ctx, readFileConfig, noteFailure, signal) {
   try {
     const registry = ctx.get ? ctx.get('workspaceRegistry') : ctx.workspaceRegistry
     const rows = await registry?.list?.()
+    signal?.throwIfAborted()
     if (!Array.isArray(rows) || rows.length === 0) return []
     const config = workspaceConfig(await readFileConfig(noteFailure))
-    // Concurrent workspaces can share ancestor markers, but only within this request.
-    const probes = new Map()
+    signal?.throwIfAborted()
+    // Concurrent workspaces can share directories and ancestor markers, only within this request.
+    const repos = new Map()
+    const byPath = new Map()
     const results = await Promise.all(rows.map(async row => {
       const workspaceId = row?.id
       if (typeof workspaceId !== 'string' || !workspaceId.trim() || /[\/\\\0]/.test(workspaceId)) return null
+      if (!config) return { workspaceId, enabled: null }
       try {
         const path = registry.environments.mainDirectory(row.defaultEnvironmentId)
-        return { workspaceId, enabled: await workspaceEnabled(config, path, probes) }
+        if (typeof path !== 'string') return { workspaceId, enabled: null }
+        let enabled = byPath.get(path)
+        if (enabled === undefined) {
+          enabled = workspaceEnabled(config, path, repos, signal)
+          byPath.set(path, enabled)
+        }
+        return { workspaceId, enabled: await enabled }
       } catch {
         return { workspaceId, enabled: null }
       }
     }))
     return results.filter(Boolean)
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error
     noteFailure('workspace', 'registry')
     return []
   }
@@ -814,9 +861,11 @@ function cancelledResponse() {
 
 /** Whether an Accept-Encoding header accepts gzip (respecting explicit q=0). */
 function acceptsGzipEncoding(accepts) {
-  if (accepts === '' || accepts.toLowerCase().includes('gzip') === false) return false
-  for (const entry of accepts.split(',')) {
-    const [encoding, ...parameters] = entry.trim().toLowerCase().split(';')
+  if (accepts === '') return false
+  const lower = accepts.toLowerCase()
+  if (lower.includes('gzip') === false) return false
+  for (const entry of lower.split(',')) {
+    const [encoding, ...parameters] = entry.trim().split(';')
     if (encoding !== 'gzip') continue
     const quality = parameters.find((part) => part.trim().startsWith('q='))
     if (quality === undefined || Number(quality.trim().slice(2)) > 0) return true
@@ -839,8 +888,11 @@ async function jsonResponse(request, status, body) {
   let compressed = null
   if (length >= COMPRESS_MIN_BYTES && acceptsGzipEncoding(request.headers.get('accept-encoding') ?? '')) {
     try {
-      compressed = await gzipAsync(json, { level: 5 })
-      headers['content-encoding'] = 'gzip'
+      const gzipped = await gzipAsync(json, { level: 5 })
+      if (gzipped.length < length) {
+        compressed = gzipped
+        headers['content-encoding'] = 'gzip'
+      }
     } catch {
       // Serve the original JSON if compression fails.
     }
@@ -909,7 +961,7 @@ function requireRecord(value, idField = 'id') {
  * @param describeOwner - settings namespace and token-credential state, never a value.
  * @returns the route list for `ctx.connection.fetch.register`.
  */
-function makeRoutes(readSettings, ctx, describeOwner) {
+function makeRoutes(readSettings, ctx, getCredentials, describeOwner) {
   /** @param {keyof typeof ROUTES} purpose */
   const route = (purpose, handle, { needsSettings = true } = {}) => ({
     path: ROUTES[purpose],
@@ -1089,8 +1141,8 @@ function makeRoutes(readSettings, ctx, describeOwner) {
       return { status: 200, body: { cwd, directories, ...(await discoverInstructions(cwd, signal, noteFailure)) } }
     }, { needsSettings: false }),
 
-    route('workspacePolicy', async ({ noteFailure }) => ({
-      status: 200, body: { workspaces: await listWorkspacePolicy(ctx, readSettings.readFileConfig, noteFailure) },
+    route('workspacePolicy', async ({ signal, noteFailure }) => ({
+      status: 200, body: { workspaces: await listWorkspacePolicy(ctx, readSettings.readFileConfig, noteFailure, signal) },
     }), { needsSettings: false }),
 
     // What the settings page needs to draw its fields: the row's own values,
@@ -1098,11 +1150,14 @@ function makeRoutes(readSettings, ctx, describeOwner) {
     route('settings', async ({ signal, setSecret, noteFailure }) => {
       const row = readSettings.snapshotRow()
       const ref = readSettings.tokenRef(row.apiTokenEnv)
-      const [settings, owner] = await Promise.all([readSettings(noteFailure, row), describeOwner(ref, noteFailure)])
-      setSecret(settings.apiToken)
+      const credentials = getCredentials(noteFailure)
+      const [loaded, owner] = await Promise.all([
+        readSettings.readWithFile(noteFailure, row, credentials),
+        describeOwner(ref, noteFailure, credentials),
+      ])
+      setSecret(loaded.settings.apiToken)
       signal.throwIfAborted()
-      const described = await readSettings.describe(noteFailure, settings, row)
-      return { status: 200, body: { ...described, ...owner } }
+      return { status: 200, body: { ...readSettings.describe(loaded.file, loaded.settings, row), ...owner } }
     }, { needsSettings: false }),
 
     // A read-only probe of the saved connection: one bank-list page.
@@ -1153,9 +1208,8 @@ export function apply(ctx, config) {
   const namespace = ctx.fiber?.entry?.options?.id || 'memory-viewer'
 
   /** @param {string} ref */
-  const describeOwner = async (ref, noteFailure) => {
+  const describeOwner = async (ref, noteFailure, credentials) => {
     let token = { configured: false, writable: false, source: null }
-    const credentials = getCredentials(noteFailure)
     if (credentials !== undefined && typeof credentials.describe === 'function') {
       try {
         const info = await credentials.describe(ref)
@@ -1174,7 +1228,7 @@ export function apply(ctx, config) {
   })
 
   // Each registration is an effect of the viewer's Cordis context.
-  for (const route of makeRoutes(readSettings, ctx, describeOwner)) {
+  for (const route of makeRoutes(readSettings, ctx, getCredentials, describeOwner)) {
     registry.register(route)
   }
 }

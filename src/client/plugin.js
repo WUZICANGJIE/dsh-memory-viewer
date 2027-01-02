@@ -27,6 +27,7 @@ function createLink(initial) {
     get: () => value,
     /** @param {T} next */
     set(next) {
+      if (Object.is(value, next)) return
       value = next
       for (const listener of listeners) listener()
     },

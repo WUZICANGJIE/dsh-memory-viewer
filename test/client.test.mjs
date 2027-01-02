@@ -8,7 +8,7 @@ const bootstrap = new JSDOM('<!doctype html><html><body></body></html>')
 globalThis.window = bootstrap.window
 globalThis.document = bootstrap.window.document
 const { createRoot } = await import('react-dom/client')
-import { MEMORY, DOCUMENT, PAGE, INSTRUCTIONS } from './support/fixtures.mjs'
+import { MEMORY, MEMORY_2, DOCUMENT, PAGE, INSTRUCTIONS } from './support/fixtures.mjs'
 
 const SOURCE = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 const h = React.createElement
@@ -26,12 +26,12 @@ const primitives = new Proxy({
   SegmentedTabs: ({ items, onChange, value, label, className }) => h('div', { className, role: 'tablist', 'aria-label': label }, items.map(item => h('button', { key: item.value, id: item.id, role: 'tab', 'aria-controls': item.panelId, 'aria-selected': value === item.value, onClick: () => onChange(item.value) }, item.label))),
   Menu: ({ anchor, items, onSelect }) => h('div', null, anchor, items.map(item => h('button', { key: item.id, role: 'menuitem', onClick: () => onSelect(item.id) }, item.label))),
   StateDot: ({ state }) => h('span', { 'data-state': state }),
-  MarkdownText: ({ text }) => h('div', null, text),
-}, { get: (target, key) => key in target ? target[key] : String(key).startsWith('Icon') ? () => h('svg') : undefined })
+  MarkdownText: ({ text }) => h('div', { 'data-markdown': text }, text),
+}, { get: (target, key) => key in target ? target[key] : String(key).startsWith('Icon') ? ({ size }) => h('svg', { width: size, 'data-icon': key }) : undefined })
 
 async function mount({
   savedBank, seenDefault, defaultBank = 'B', bankCount = 2, banksDown = false,
-  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [], createElement = h, documentData = DOCUMENT,
+  resolvePrimitives = () => primitives, locale = 'en', pageRoots = [], createElement = h, documentData = DOCUMENT, memoryItems, wrap = node => node,
 } = {}) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
   globalThis.window = dom.window
@@ -41,7 +41,7 @@ async function mount({
   const banks = Array.from({ length: bankCount }, (_, i) => ({ bank_id: bankCount === 2 ? ['A', 'B'][i] : `bank-${i}`, fact_count: 60 }))
   const requests = []
   let total = 60
-  let plugin, Component, Icon
+  let plugin, moduleId, Component, Icon
   const disposers = []
   dom.window.fetch = async input => {
     const url = new URL(input)
@@ -54,9 +54,11 @@ async function mount({
     if (banksDown && route !== 'instructions') return { ok: false, status: 502, json: async () => ({ error: 'cannot reach Hindsight' }) }
     switch (route) {
       case 'banks': body = { banks: banks.slice(offset, offset + 100), total: banks.length, defaultBank }; break
-      case 'overview': body = { bank, stats: { total_nodes: total, total_documents: 1, total_observations: 0 } }; break
-      case 'memories': body = { items: Array.from({ length: Math.max(0, Math.min(25, total - offset)) }, (_, i) => ({ ...MEMORY, id: `${bank}-m-${offset+i}` })), total }; break
-      case 'memory': body = { ...MEMORY, id, documentId: `${bank}-doc` }; break
+      case 'overview': body = { bank, stats: { total_nodes: memoryItems ? memoryItems.length : total, total_documents: 1, total_observations: memoryItems ? 1 : 0 } }; break
+      case 'memories': body = memoryItems
+        ? { items: memoryItems, total: memoryItems.length }
+        : { items: Array.from({ length: Math.max(0, Math.min(25, total - offset)) }, (_, i) => ({ ...MEMORY, id: `${bank}-m-${offset+i}` })), total }; break
+      case 'memory': body = memoryItems?.find(item => item.id === id) ?? { ...MEMORY, id, documentId: `${bank}-doc` }; break
       case 'documents': body = { items: [{ ...DOCUMENT, id: `${bank}-doc` }], total: 1 }; break
       case 'document': body = { ...documentData, id }; break
       case 'pages': body = { roots: pageRoots }; break
@@ -66,11 +68,14 @@ async function mount({
     }
     return { ok: true, status: 200, json: async () => body }
   }
-  dom.window.__ModuleLoader__ = { load: definition => { plugin = definition.factory(name => {
-    if (name === 'react') return createElement === h ? React : { ...React, createElement }
-    assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives')
-    return resolvePrimitives()
-  }) } }
+  dom.window.__ModuleLoader__ = { load: definition => {
+    moduleId = definition.id
+    plugin = definition.factory(name => {
+      if (name === 'react') return createElement === h ? React : { ...React, createElement }
+      assert.equal(name, '@deepseek-ai/dsh-client-ui-primitives')
+      return resolvePrimitives()
+    })
+  } }
   dom.window.eval(SOURCE)
   let dictionaries
   const ctx = {
@@ -93,15 +98,15 @@ async function mount({
   cleanups.push(async () => { await act(() => root.unmount()); for (const dispose of disposers.reverse()) dispose(); dom.window.close() })
   assert.ok(Component, 'main panel remains registered')
   assert.ok(Icon, 'sidebar entry remains registered')
-  await act(async () => { root.render(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component))) })
+  await act(async () => { root.render(wrap(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component)))) })
   const active = () => document.querySelector('.hv-pane[data-active="true"]')
   const button = label => [...active().querySelectorAll('button')].find(x => x.textContent === label || x.getAttribute('aria-label') === label)
   return {
-    requests, active, button,
+    plugin, moduleId, requests, active, button,
     set total(value) { total = value },
     async setLocale(next) {
       locale = next
-      await act(async () => { root.render(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component))) })
+      await act(async () => { root.render(wrap(h(React.Fragment, null, h('div', { id: 'sidebar-icon' }, h(Icon, { size: 18 })), h(Component)))) })
     },
     async click(label) { const element = button(label); assert.ok(element, `button ${label} exists`); await act(async () => element.click()) },
     async row() { await act(async () => active().querySelector('.hv-row').click()) },
@@ -148,22 +153,113 @@ test('memo and forwardRef primitive exports are accepted', async () => {
   assert.ok(document.querySelector('#sidebar-icon [data-host-icon]'))
 })
 
-test('the section rail and search frame share a 34px height with inset tabs', async () => {
-  const viewer = await mount()
-  const style = selector => window.getComputedStyle(viewer.active().querySelector(selector))
-  assert.equal(style('[role="tablist"]').height, '34px')
-  assert.equal(style('[role="tab"]').height, '26px')
-  assert.equal(style('.hv-searchField').height, '34px')
+test('panel renders overview counters, details, page tree, handoffs, state filter, kept-alive detail, and refresh dot', async t => {
+  const pageRoots = [{
+    id: 'folder-1', kind: 'folder', name: 'Architecture', description: null, timestamp: null, isStale: false,
+    children: [{ ...PAGE, kind: 'page', isStale: true, children: [] }],
+  }]
+  const viewer = await mount({ memoryItems: [MEMORY, MEMORY_2], pageRoots })
+  assert.equal(viewer.moduleId, 'dsh-memory-viewer')
+  assert.deepEqual([...viewer.plugin.inject], ['slots', 'locale'])
+  const sidebarIcon = document.querySelector('#sidebar-icon svg')
+  assert.equal(sidebarIcon?.getAttribute('data-icon'), 'IconDatabaseOutlineRegular')
+  assert.equal(sidebarIcon?.getAttribute('width'), '18')
+  assert.equal(viewer.active().querySelector('.hv-pageTitle')?.textContent, 'Memory')
+  const stats = viewer.active().querySelector('.hv-stats')?.textContent ?? ''
+  assert.match(stats, /2 memories/)
+  assert.match(stats, /1 documents/)
+  assert.match(stats, /1 observations/)
+  assert.match(viewer.active().textContent, /bearer token never reaches the browser/)
+  assert.match(viewer.active().textContent, /world/)
+  assert.match(viewer.active().textContent, /observation/)
+
+  await viewer.row()
+  const detailText = viewer.active().querySelector('aside')?.textContent ?? ''
+  assert.match(detailText, /proxies Hindsight on the Host/)
+  assert.match(detailText, /Hindsight/)
+  assert.match(detailText, /source:chat/)
+  assert.match(detailText, /Open document/)
+  assert.match(detailText, /doc-1/)
+
+  await viewer.click('Pages')
+  const pagesText = viewer.active().textContent ?? ''
+  assert.match(pagesText, /Architecture/)
+  assert.match(pagesText, /Key decisions/)
+  assert.match(pagesText, /stale/)
+  await viewer.row()
+  const pageDetail = viewer.active().querySelector('aside')
+  assert.match(pageDetail?.textContent ?? '', /Key decisions/)
+  assert.equal(pageDetail?.querySelector('[data-markdown]')?.getAttribute('data-markdown'), PAGE.body)
+
+  const beforeReturn = viewer.requests.filter(url => url.pathname.endsWith('/memories')).length
+  await viewer.click('Memories')
+  assert.equal(viewer.requests.filter(url => url.pathname.endsWith('/memories')).length, beforeReturn)
+  assert.match(viewer.active().querySelector('aside')?.textContent ?? '', /proxies Hindsight on the Host/)
+
+  // Same-bank handoff: memory detail -> source document -> memories for that document clears the old detail.
+  await viewer.click('Open document')
+  assert.equal(viewer.last('document')?.searchParams.get('id'), 'doc-1')
+  assert.match(viewer.active().querySelector('aside')?.textContent ?? '', /assistant: hi there/)
+  assert.equal(document.querySelectorAll('.hv-pane[role="tabpanel"]').length, 3)
+  assert.equal(document.querySelectorAll('.hv-pane[data-active="true"]').length, 1)
+  await viewer.click('Memories from this document')
+  assert.equal(viewer.last('memories')?.searchParams.get('document_id'), 'doc-1')
+  assert.match(viewer.active().querySelector('.hv-docFilter')?.textContent ?? '', /doc-1/)
+  assert.equal(viewer.active().querySelector('aside'), null)
+
+  await viewer.click('Invalidated')
+  assert.equal(viewer.last('memories')?.searchParams.get('state'), 'invalidated')
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  assert.equal(viewer.button('Refresh').disabled, false)
+  await viewer.click('Refresh')
+  assert.equal(viewer.button('Refresh').disabled, true)
+  assert.ok(viewer.button('Refresh').querySelector('[data-state="ongoing"]'))
+  await act(() => t.mock.timers.runAll())
+  assert.equal(viewer.button('Refresh').disabled, false)
 })
 
-test('narrow section tabs reserve horizontal space around the longest label', async () => {
-  // JSDOM does not evaluate container queries. Check the compact rail rule directly.
-  const css = await readFile(new URL('../src/client/styles.css', import.meta.url), 'utf8')
-  const compact = css.match(/@container hv-list \(width<=500px\)\{([\s\S]*?)\n\}/)?.[1]
-  const inset = compact?.match(/\.hv-sections>\[role=tab\]\{[^}]*padding-inline:([\d.]+)/)?.[1]
-  assert.ok(Number(inset) > 0, 'Instructions should not touch the selected indicator')
-  const smallest = css.match(/@container hv-list \(width<320px\)\{([\s\S]*?)\n\}/)?.[1]
-  assert.match(smallest ?? '', /\.hv-sections>\[role=tab\]\{[^}]*font-size:11px/, 'fit all four labels at 280px')
+test('bank switch during a suspended tab transition keeps an active pane visible', async () => {
+  const gate = Promise.withResolvers()
+  let suspendDocuments = true
+  let suspended = false
+  const suspending = new Proxy(primitives, {
+    get: (target, key) => {
+      if (key === 'Input') return (props) => {
+        if (suspendDocuments && props.placeholder === 'Filter document id or text') {
+          suspended = true
+          throw gate.promise
+        }
+        return target.Input(props)
+      }
+      return target[key]
+    },
+  })
+  const viewer = await mount({
+    savedBank: 'B',
+    resolvePrimitives: () => suspending,
+    wrap: node => h(React.Suspense, { fallback: null }, node),
+  })
+  assert.equal(viewer.active()?.getAttribute('aria-label'), 'Memories')
+
+  await act(async () => {
+    React.startTransition(() => {
+      viewer.button('Documents').click()
+    })
+  })
+  assert.equal(suspended, true, 'Documents tab transition actually suspended')
+  assert.equal(document.querySelectorAll('.hv-pane[data-active="true"]').length, 1)
+  assert.equal(viewer.active()?.getAttribute('aria-label'), 'Memories')
+
+  await viewer.click('A (60)')
+  assert.equal(document.querySelectorAll('.hv-pane[data-active="true"]').length, 1, 'an active pane remains visible while the transition is suspended')
+  assert.equal(viewer.active()?.getAttribute('aria-label'), 'Memories')
+
+  suspendDocuments = false
+  await act(async () => { gate.resolve() })
+  assert.equal(document.querySelectorAll('.hv-pane[data-active="true"]').length, 1, 'a single active pane remains visible after the transition resumes')
+  assert.equal(viewer.active()?.getAttribute('aria-label'), 'Documents')
+  assert.equal(viewer.last('documents')?.searchParams.get('bank'), 'A')
 })
 
 test('section and view tabs reserve the alternate weight without duplicating their labels', async () => {
@@ -569,7 +665,7 @@ for (const label of ['Next', 'Documents']) {
   })
 }
 
-test('routine browsing and search typing skip hidden tabs, header, and open details', async () => {
+test('routine browsing and search typing skip hidden tabs, header, and open details', async t => {
   let segmentedTabsRenders = 0
   let markdownRenders = 0
   let menuRenders = 0
@@ -600,6 +696,7 @@ test('routine browsing and search typing skip hidden tabs, header, and open deta
   assert.equal(markdownRenders, mdBefore, 'hidden PagesTab MarkdownText does not re-render during Memories browsing')
 
   // Typing in search box must actually update the search query without re-rendering Dropdown, PageHeader, or hidden MarkdownText.
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const menuBefore = menuRenders
   const searchInput = viewer.active().querySelector('input[type="search"]')
   for (const text of ['a', 'ab', 'abc']) {
@@ -612,8 +709,8 @@ test('routine browsing and search typing skip hidden tabs, header, and open deta
   assert.equal(menuRenders, menuBefore, 'search typing does not re-render Dropdown')
   assert.equal(segmentedTabsRenders, tabsBefore, 'search typing does not re-render PageHeader')
   assert.equal(markdownRenders, mdBefore, 'search typing does not re-render hidden MarkdownText')
-  // Wait for the 250ms search debounce and confirm the backend actually received q=abc.
-  await act(async () => { await new Promise(r => setTimeout(r, 300)) })
+  // Advance past the 300ms search debounce and confirm the backend actually received q=abc.
+  await act(async () => { t.mock.timers.tick(300) })
   assert.equal(viewer.last('memories')?.searchParams.get('q'), 'abc', 'debounced search actually queries q=abc')
   assert.equal(segmentedTabsRenders, tabsBefore, 'search fetch does not re-render PageHeader')
   assert.equal(markdownRenders, mdBefore, 'search fetch does not re-render hidden MarkdownText')

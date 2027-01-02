@@ -342,3 +342,57 @@ test('workspace-policy deduplicates shared directories and ancestor lstat probes
   const duplicates = [...seenPaths.entries()].filter(([, count]) => count > 1)
   assert.deepEqual(duplicates, [], `expected each marker path to be lstat'd once per request, got duplicates: ${JSON.stringify(duplicates)}`)
 })
+
+test('aborting workspace-policy cancels pending ancestor probes without logging a warning', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'workspace-policy-abort-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const deep = join(dir, 'a', 'b', 'c')
+  await mkdir(deep, { recursive: true })
+  await writeFile(t.policyFile, JSON.stringify({ requireGitRepo: true }))
+  const warn = t.mock.method(console, 'warn', () => {})
+  const host = mount(t, () => [{ id: 'w', defaultEnvironmentId: 'env' }], { mainDirectory: () => deep })
+
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let probes = 0
+  const origLstat = fs.promises.lstat
+  const spy = t.mock.method(fs.promises, 'lstat', async function (...args) {
+    probes++
+    if (probes === 1) {
+      started.resolve()
+      await release.promise
+    }
+    return origLstat.apply(this, args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+
+  const controller = new AbortController()
+  const pending = host.request('workspace-policy', { signal: controller.signal })
+  await started.promise
+  controller.abort()
+  release.resolve()
+  const result = await pending
+  assert.equal(result.status, 499)
+  assert.equal(probes, 1, 'aborted request stops before probing further markers or ancestors')
+  assert.equal(warn.mock.callCount(), 0)
+
+  const listGate = Promise.withResolvers()
+  const listStarted = Promise.withResolvers()
+  const readSpy = t.mock.method(fs.promises, 'readFile')
+  syncBuiltinESMExports()
+  t.after(() => { readSpy.mock.restore(); syncBuiltinESMExports() })
+  const listHost = mount(t, async () => {
+    listStarted.resolve()
+    await listGate.promise
+    return [{ id: 'w', defaultEnvironmentId: 'env' }]
+  }, { mainDirectory: () => deep })
+  const controller2 = new AbortController()
+  const pending2 = listHost.request('workspace-policy', { signal: controller2.signal })
+  await listStarted.promise
+  controller2.abort()
+  listGate.resolve()
+  assert.equal((await pending2).status, 499)
+  assert.equal(readSpy.mock.callCount(), 0, 'aborting during registry.list skips reading coding-agent.json')
+  assert.equal(warn.mock.callCount(), 0)
+})

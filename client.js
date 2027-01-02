@@ -214,9 +214,10 @@
     function useDebounced(value, delay) {
       const [settled, setSettled] = useState(value);
       useEffect(() => {
+        if (Object.is(settled, value)) return;
         const timer = setTimeout(() => setSettled(value), delay);
         return () => clearTimeout(timer);
-      }, [value, delay]);
+      }, [value, delay, settled]);
       return settled;
     }
     function usePaging(filterKey) {
@@ -702,17 +703,32 @@
       }
     };
   }
-  async function settledInfo(expected, active) {
-    for (let attempt = 0; attempt < 15 && active(); attempt++) {
+  function waitMs(ms, signal) {
+    if (signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve(void 0);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve(void 0);
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  async function settledInfo(expected, active, signal) {
+    for (let attempt = 0; attempt < 15 && active() && !signal?.aborted; attempt++) {
       try {
         const info = (
           /** @type {SettingsInfo} */
-          await api(ROUTES.settings)
+          await api(ROUTES.settings, void 0, signal)
         );
         if (changedFields(settingsValue(info.values), expected).length === 0) return info;
       } catch {
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (attempt === 14 || !active() || signal?.aborted) break;
+      await waitMs(200, signal);
     }
     return null;
   }
@@ -729,15 +745,19 @@
       ));
       const [editor, setEditor] = useState(
         /** @returns {EditorState} */
-        () => restored ?? {
-          base: settingsValue(snapshot.value),
-          draft: settingsValue(snapshot.value),
-          revision: snapshot.revision,
-          token: ""
+        () => {
+          if (restored) return restored;
+          const initial = settingsValue(snapshot.value);
+          return { base: initial, draft: initial, revision: snapshot.revision, token: "" };
         }
       );
       const editorRef = useRef(editor);
       const alive = useRef(true);
+      const abortRef = useRef(
+        /** @type {AbortController | null} */
+        null
+      );
+      if (abortRef.current === null) abortRef.current = new AbortController();
       const locked = useRef(false);
       const section = useRef(
         /** @type {HTMLElement | null} */
@@ -781,8 +801,10 @@
       };
       useLayoutEffect(() => {
         alive.current = true;
+        if (abortRef.current === null || abortRef.current.signal.aborted) abortRef.current = new AbortController();
         return () => {
           alive.current = false;
+          abortRef.current?.abort();
         };
       }, []);
       const dirty = isDirty(editor);
@@ -792,7 +814,7 @@
         if (dirty || busy !== "" || snapshot.status !== "ready" || snapshot.revision === editorRef.current.revision) return;
         const value = settingsValue(snapshot.value);
         update({ base: value, draft: value, revision: snapshot.revision, token: "" });
-        reloadInfo();
+        reloadInfo(void 0, abortRef.current?.signal);
       }, [snapshot, dirty, busy]);
       const reset = () => {
         const next = form.getSnapshot();
@@ -821,7 +843,7 @@
         try {
           const outcome = (
             /** @type {CheckResult} */
-            await api(ROUTES.check)
+            await api(ROUTES.check, void 0, abortRef.current?.signal)
           );
           if (!active()) return;
           if (fresh && !fresh(outcome)) {
@@ -930,14 +952,15 @@
             return true;
           });
           if (!written || saved === null) return;
-          const served = await settledInfo(saved, active);
+          const signal = abortRef.current?.signal;
+          const served = await settledInfo(saved, active, signal);
           if (!active()) return;
           if (served === null) {
             setNotice("notApplied");
             return;
           }
           const uncontested = (memory?.started(namespace) ?? 0) === mark;
-          await reloadInfo(uncontested ? served : void 0);
+          await reloadInfo(uncontested ? served : void 0, signal);
           if (!active()) return;
           await check((outcome) => (memory?.started(namespace) ?? 0) === mark && outcome.apiUrl === served.effective.apiUrl && outcome.bankId === served.effective.bankId);
         } catch {
@@ -971,7 +994,7 @@
           });
           if (!removed || !active()) return;
           setResult({ token: "removed" });
-          await reloadInfo();
+          await reloadInfo(void 0, abortRef.current?.signal);
         } catch {
           if (active()) setNotice("removeFailed");
         } finally {
@@ -1020,7 +1043,8 @@
       const checkError = checkResult === "failed" || typeof checkResult === "object" && !checkResult.ok;
       const resultError = checkError || result?.token === "failed";
       const datalistId = `${prefix}-banks`;
-      const diff = changedFields(editor.base, settingsValue(snapshot.value));
+      const latest = settingsValue(snapshot.value);
+      const diff = changedFields(editor.base, latest);
       const resultLine = (state, text) => h(
         "p",
         { className: `hv-result-${state}` },
@@ -1068,7 +1092,7 @@
                 React.Fragment,
                 { key: name },
                 h("dt", null, t(`settings.field.${name}`)),
-                h("dd", null, `${t("settings.latest")}: ${settingsValue(snapshot.value)[name] || "\u2014"}`, h("br"), `${t("settings.mine")}: ${editor.draft[name] || "\u2014"}`)
+                h("dd", null, `${t("settings.latest")}: ${latest[name] || "\u2014"}`, h("br"), `${t("settings.mine")}: ${editor.draft[name] || "\u2014"}`)
               ))) : null,
               h("div", { className: "hv-settings-noticeActions" }, button(t("settings.reload"), () => setConfirm("reload")), button(t("settings.rebase"), rebase))
             ) : null,
@@ -1180,11 +1204,13 @@
       useEffect(() => {
         if (!pending) return;
         let live = true;
-        pending.then(() => props.reloadInfo()).then(() => {
+        const controller = new AbortController();
+        pending.then(() => live ? props.reloadInfo(void 0, controller.signal) : null).then(() => {
           if (live) setPending(props.memory?.pending(props.namespace));
         });
         return () => {
           live = false;
+          controller.abort();
         };
       }, [pending]);
       if (pending) {
@@ -1227,10 +1253,13 @@ ${description}`)) onConfirm();
       );
       const [attempt, setAttempt] = useState(0);
       const mounted = useRef(true);
-      useEffect(() => () => {
-        mounted.current = false;
+      useEffect(() => {
+        mounted.current = true;
+        return () => {
+          mounted.current = false;
+        };
       }, []);
-      const reloadInfo = useCallback(async (next) => {
+      const reloadInfo = useCallback(async (next, signal) => {
         if (next !== void 0) {
           if (mounted.current && current()) setState({ info: next });
           return next;
@@ -1238,7 +1267,7 @@ ${description}`)) onConfirm();
         try {
           const info = (
             /** @type {SettingsInfo} */
-            await api(ROUTES.settings)
+            await api(ROUTES.settings, void 0, signal)
           );
           if (mounted.current && current()) setState({ info });
           return info;
@@ -1248,8 +1277,9 @@ ${description}`)) onConfirm();
       }, [current]);
       useEffect(() => {
         let live = true;
+        const controller = new AbortController();
         setState({});
-        api(ROUTES.settings).then(
+        api(ROUTES.settings, void 0, controller.signal).then(
           (info) => {
             if (live && current()) setState({ info: (
               /** @type {SettingsInfo} */
@@ -1257,11 +1287,12 @@ ${description}`)) onConfirm();
             ) });
           },
           () => {
-            if (live && current()) setState({ error: true });
+            if (live && current() && !controller.signal.aborted) setState({ error: true });
           }
         );
         return () => {
           live = false;
+          controller.abort();
         };
       }, [attempt]);
       if (!state.info) {
@@ -1504,6 +1535,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
       get: () => value,
       /** @param {T} next */
       set(next) {
+        if (Object.is(value, next)) return;
         value = next;
         for (const listener of listeners) listener();
       },
@@ -1635,6 +1667,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
   // src/client/quick.js
   var BUNDLE = "@vectorize-io/hindsight-coding-agents";
   var MODULE = `${BUNDLE}/dsh`;
+  var EMPTY_PARAMS = {};
   async function readStatus(manager) {
     const [bundles, plugins] = await Promise.all([manager.listBundles({ names: [BUNDLE] }), manager.listPlugins()]);
     if (!bundles.ok || !plugins.ok) return null;
@@ -1729,7 +1762,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
     chip.insertBefore(badge, chip.lastElementChild);
     return badge;
   }
-  function createQuickControls(React, resolve, Switch, Icon) {
+  function createQuickControls(React, resolve, Switch, Icon, useApi) {
     let createPortal;
     try {
       createPortal = resolve("react-dom")?.createPortal;
@@ -1739,7 +1772,6 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
     if (typeof createPortal !== "function") return null;
     const portal = createPortal;
     const h = React.createElement;
-    const { useApi } = createDataHooks(React);
     function install(child, t, setSwitch) {
       const store = quickStore(child);
       const useStatus = () => React.useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -1784,7 +1816,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           return () => node?.remove();
         }, [visible]);
         const reload = JSON.stringify([workspaceId, workspace?.path]);
-        const result = useApi(ROUTES.workspacePolicy, visible && state.status === "active" ? {} : null, { reload });
+        const result = useApi(ROUTES.workspacePolicy, visible && state.status === "active" ? EMPTY_PARAMS : null, { reload });
         const rows = result.current && !result.loading ? result.data?.workspaces : null;
         let status = state?.status ?? "unknown";
         if (status === "active") {
@@ -1810,7 +1842,10 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
     }
     return (ctx, t, setSwitch) => {
       ctx.inject?.(["slots", "connection", "remote", "remote.pluginManager", "remoteAccess"], (child) => {
-        child.remoteAccess.whenAccess("pluginManager/listBundles", () => install(child, t, setSwitch));
+        child.effect(
+          () => child.remoteAccess.whenAccess("pluginManager/listBundles", () => install(child, t, setSwitch)),
+          "memory-viewer: quick controls"
+        );
       });
     };
   }
@@ -1876,6 +1911,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
       const SOURCE_PREVIEW_CHARS = 4e3;
       const TABS = ["memories", "documents", "pages", "instructions"];
       const BANK_TABS = /* @__PURE__ */ new Set(["memories", "documents", "pages"]);
+      const EMPTY_ITEMS = [];
       function tabLabel(label) {
         return h(
           "span",
@@ -1976,7 +2012,6 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         memory: "IconDatabaseOutlineRegular",
         document: "IconDeliverDocRegular",
         page: "IconListPenOutlineRegular",
-        warning: "IconWarningOutlineRegular",
         settings: "IconSettingsOutlineRegular"
       };
       function Glyph({ name, size, className }) {
@@ -2346,8 +2381,9 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           setSelectedId(null);
           scrollTop(listRef);
         });
-        const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS);
-        const q = query.trim() === "" ? "" : debounced;
+        const trimmed = query.trim();
+        const debounced = useDebounced(trimmed, SEARCH_DEBOUNCE_MS);
+        const q = trimmed === "" ? "" : debounced;
         const [offset, setOffset] = usePaging(`${q}\0${stateFilter}\0${type}\0${docFilter ?? ""}`);
         const list = useApi(
           ROUTES.memories,
@@ -2386,7 +2422,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           (memory) => h(MemoryDetail, { memory, onOpenDocument: openDocument, onOpenMemory: setSelectedId, t }),
           [openDocument, t]
         );
-        const items = Array.isArray(list.data?.items) ? list.data.items : [];
+        const items = Array.isArray(list.data?.items) ? list.data.items : EMPTY_ITEMS;
         const rowElements = useMemo(
           () => items.map((item) => h(MemoryRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
           [items, selectedId, t]
@@ -2570,8 +2606,9 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         );
         const detailRef = useScrollReset(selectedId);
         useHandoff(openRequest, (request) => setSelectedId(request.id));
-        const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS);
-        const q = query.trim() === "" ? "" : debounced;
+        const trimmed = query.trim();
+        const debounced = useDebounced(trimmed, SEARCH_DEBOUNCE_MS);
+        const q = trimmed === "" ? "" : debounced;
         const [offset, setOffset] = usePaging(q);
         const list = useApi(ROUTES.documents, { bank, q, limit: PAGE_SIZE, offset }, { reload: `${reload}.${retry}`, active });
         usePageBounds(list, offset, setOffset, PAGE_SIZE);
@@ -2589,7 +2626,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           (document2) => h(DocumentDetail, { document: document2, onViewMemories, t }),
           [onViewMemories, t]
         );
-        const items = Array.isArray(list.data?.items) ? list.data.items : [];
+        const items = Array.isArray(list.data?.items) ? list.data.items : EMPTY_ITEMS;
         const rowElements = useMemo(
           () => items.map((item) => h(DocumentRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
           [items, selectedId, t]
@@ -2863,7 +2900,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         const data = request.data;
         const rawFiles = data?.files;
         const { files, userFiles, projectFiles } = useMemo(() => {
-          const list = Array.isArray(rawFiles) ? rawFiles : [];
+          const list = Array.isArray(rawFiles) ? rawFiles : EMPTY_ITEMS;
           return {
             files: list,
             userFiles: list.filter((file) => file.scope === "user"),
@@ -2874,7 +2911,23 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           () => selectedPath === null ? null : files.find((file) => file.absolutePath === selectedPath) ?? null,
           [files, selectedPath]
         );
-        const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t });
+        const projectRoot = typeof data?.projectRoot === "string" ? data.projectRoot : null;
+        const rowElements = useMemo(() => {
+          if (files.length === 0) return null;
+          const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t });
+          return [
+            userFiles.length === 0 ? null : h("div", { key: "user", className: "hv-group" }, h(Glyph, { name: "folder" }), h("span", null, t("instructions.group.user"))),
+            userFiles.map(row),
+            projectFiles.length === 0 ? null : h(
+              "div",
+              { key: "project", className: "hv-group" },
+              h(Glyph, { name: "folder" }),
+              h("span", null, t("instructions.group.project")),
+              projectRoot !== null ? h("span", { className: "hv-groupDesc", title: projectRoot }, projectRoot) : null
+            ),
+            projectFiles.map(row)
+          ];
+        }, [files.length, userFiles, projectFiles, projectRoot, selectedPath, t]);
         return h(
           SplitPage,
           {
@@ -2890,16 +2943,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
               onRetry,
               t
             },
-            userFiles.length === 0 ? null : h("div", { key: "user", className: "hv-group" }, h(Glyph, { name: "folder" }), h("span", null, t("instructions.group.user"))),
-            userFiles.map(row),
-            projectFiles.length === 0 ? null : h(
-              "div",
-              { key: "project", className: "hv-group" },
-              h(Glyph, { name: "folder" }),
-              h("span", null, t("instructions.group.project")),
-              typeof data?.projectRoot === "string" ? h("span", { className: "hv-groupDesc", title: data.projectRoot }, data.projectRoot) : null
-            ),
-            projectFiles.map(row)
+            rowElements
           )
         );
       }
@@ -2917,9 +2961,10 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         );
         const [childBusy, setChildBusy] = useState(false);
         const busyPaths = useRef(
-          /** @type {Set<string>} */
-          /* @__PURE__ */ new Set()
+          /** @type {Set<string> | null} */
+          null
         );
+        if (busyPaths.current === null) busyPaths.current = /* @__PURE__ */ new Set();
         const startedAtRef = useRef(startedAt);
         startedAtRef.current = startedAt;
         const first = useRef(reload);
@@ -2928,11 +2973,12 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
             const now = Date.now();
             startedAtRef.current = now;
             setStartedAt(now);
-            setChildBusy(busyPaths.current.size > 0);
+            setChildBusy((busyPaths.current?.size ?? 0) > 0);
           }
         }, [reload]);
         const onBusy = useCallback((path, busy2) => {
           const paths = busyPaths.current;
+          if (paths === null) return;
           const changed = busy2 ? !paths.has(path) : paths.has(path);
           if (!changed) return;
           if (busy2) paths.add(path);
@@ -2952,7 +2998,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
       }
       const PageHeader = memo(
         /** @param {import('./types/ui.js').HeaderProps} props */
-        function PageHeader2({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
+        function PageHeader2({ bank, bankItems, stats, lastWriteAt, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
           const tabListId = React.useId();
           const tabItems = useMemo(() => {
             const tabItem = (id) => ({ value: id, label: tabLabel(t(`tab.${id}`)), id: `${tabListId}-${id}`, panelId: `${panelPrefix}-${id}` });
@@ -2965,7 +3011,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
             () => bankItems.length === 0 && bank !== null ? [{ id: bank, label: bank }] : bankItems,
             [bankItems, bank]
           );
-          const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt;
+          const lastWrite = stats?.last_memory_write_at ?? lastWriteAt;
           const bankTab = BANK_TABS.has(tab);
           function bankIntro() {
             return [
@@ -3063,11 +3109,14 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         }), [navigate]);
         const panelPrefix = React.useId();
         const [bank, setBank] = useState(readStoredBank);
-        const [tab, setTab] = useState("memories");
-        const [visited, setVisited] = useState(() => (
-          /** @type {Record<string, boolean>} */
-          { memories: true }
-        ));
+        const [nav, setNav] = useState(() => ({
+          tab: "memories",
+          visited: (
+            /** @type {Record<string, boolean>} */
+            { memories: true }
+          )
+        }));
+        const { tab, visited } = nav;
         const [reload, setReload] = useState(0);
         const [docRequest, setDocRequest] = useState(
           /** @type {Handoff | null} */
@@ -3088,7 +3137,11 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
           null
         );
         const [instructionsRetry, setInstructionsRetry] = useState(0);
-        const instructions = useApi(ROUTES.instructions, { cwd: directory ?? void 0 }, { reload: `${reload}.${instructionsRetry}`, active: tab === "instructions" });
+        const instructions = useApi(
+          ROUTES.instructions,
+          visited.instructions === true ? { cwd: directory ?? void 0 } : null,
+          { reload: `${reload}.${instructionsRetry}`, active: tab === "instructions" }
+        );
         const retryInstructions = useCallback(() => setInstructionsRetry((value) => value + 1), []);
         const bankTab = BANK_TABS.has(tab);
         const banksRequest = useApi(ROUTES.banks, { limit: 100 }, { reload, active: bankTab });
@@ -3097,19 +3150,20 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         const { refreshing, onBusy } = useRefreshStatus(reload, bankBusy);
         const banks = Array.isArray(banksRequest.data?.banks) ? banksRequest.data.banks : null;
         const showTab = useCallback((id) => {
-          setTab(id);
-          setVisited((current) => current[id] === true ? current : { ...current, [id]: true });
+          setNav(
+            (current) => current.tab === id && current.visited[id] === true ? current : { tab: id, visited: current.visited[id] === true ? current.visited : { ...current.visited, [id]: true } }
+          );
         }, []);
-        const chooseBank = useCallback(
-          (value) => {
-            setBank(value);
-            setDocRequest(null);
-            setMemoryRequest(null);
-            setVisited((current) => ({ [tab]: true, ...current.instructions === true ? { instructions: true } : {} }));
-            storeBank(value);
-          },
-          [tab]
-        );
+        const chooseBank = useCallback((value) => {
+          setBank(value);
+          setDocRequest(null);
+          setMemoryRequest(null);
+          setNav((current) => ({
+            tab: current.tab,
+            visited: { [current.tab]: true, ...current.visited.instructions === true ? { instructions: true } : {} }
+          }));
+          storeBank(value);
+        }, []);
         const currentBankEntry = useMemo(
           () => bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null,
           [banks, bank]
@@ -3152,7 +3206,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
         );
         const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null;
         const bankKnown = bank !== null && (banks === null || currentBankEntry !== null);
-        const bankInfo = useMemo(() => ({ lastWriteAt: currentBankEntry?.last_write_at }), [currentBankEntry?.last_write_at]);
+        const lastWriteAt = currentBankEntry?.last_write_at ?? null;
         const loaded = banksRequest.data !== null || banksRequest.error !== null;
         const errors = useMemo(
           () => [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null),
@@ -3188,7 +3242,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
               bank,
               bankItems,
               stats: overviewData?.stats ?? null,
-              bankInfo,
+              lastWriteAt,
               loaded,
               refreshing,
               errors,
@@ -3207,7 +3261,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
               inactive: h(PageHeader, { ...props, quickSwitch: null })
             };
           },
-          [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t]
+          [panelPrefix, quickSwitch, bank, bankItems, overviewData, lastWriteAt, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t]
         );
         const renderTab = (id) => {
           const active = tab === id;
@@ -3242,7 +3296,7 @@ button.hv-outline,.hv-settings .hv-settings-remove{border-color:var(--dsh-button
       function PanelIcon({ size }) {
         return h(P.IconDatabaseOutlineRegular ?? fallback.Icon, { size: typeof size === "number" && size > 0 ? size : 16 });
       }
-      const quick = P.Switch && createQuickControls(React, require2, P.Switch, PanelIcon);
+      const quick = P.Switch && createQuickControls(React, require2, P.Switch, PanelIcon, useApi);
       return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P), quick);
     }
   });

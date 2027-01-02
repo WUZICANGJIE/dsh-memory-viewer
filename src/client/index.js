@@ -49,6 +49,10 @@ window.__ModuleLoader__.load({
     const TABS = ['memories', 'documents', 'pages', 'instructions']
     /** Tabs that read a Hindsight bank; the others work without one. */
     const BANK_TABS = new Set(['memories', 'documents', 'pages'])
+    /** Shared empty array keeps row memoization stable while requests load.
+     * @type {never[]}
+     */
+    const EMPTY_ITEMS = []
 
     /** @param {string} label */
     function tabLabel(label) {
@@ -223,7 +227,6 @@ window.__ModuleLoader__.load({
       memory: 'IconDatabaseOutlineRegular',
       document: 'IconDeliverDocRegular',
       page: 'IconListPenOutlineRegular',
-      warning: 'IconWarningOutlineRegular',
       settings: 'IconSettingsOutlineRegular',
     }
 
@@ -682,8 +685,9 @@ window.__ModuleLoader__.load({
       })
 
       // Clearing the box applies at once; typing waits for a pause.
-      const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS)
-      const q = query.trim() === '' ? '' : debounced
+      const trimmed = query.trim()
+      const debounced = useDebounced(trimmed, SEARCH_DEBOUNCE_MS)
+      const q = trimmed === '' ? '' : debounced
       const [offset, setOffset] = usePaging(`${q}\u0000${stateFilter}\u0000${type}\u0000${docFilter ?? ''}`)
 
       const list = useApi(
@@ -726,7 +730,7 @@ window.__ModuleLoader__.load({
       )
 
       /** @type {Memory[]} */
-      const items = Array.isArray(list.data?.items) ? list.data.items : []
+      const items = Array.isArray(list.data?.items) ? list.data.items : EMPTY_ITEMS
       const rowElements = useMemo(
         () => items.map((item) => h(MemoryRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
         [items, selectedId, t],
@@ -911,8 +915,9 @@ window.__ModuleLoader__.load({
 
       useHandoff(openRequest, (request) => setSelectedId(request.id))
 
-      const debounced = useDebounced(query.trim(), SEARCH_DEBOUNCE_MS)
-      const q = query.trim() === '' ? '' : debounced
+      const trimmed = query.trim()
+      const debounced = useDebounced(trimmed, SEARCH_DEBOUNCE_MS)
+      const q = trimmed === '' ? '' : debounced
       const [offset, setOffset] = usePaging(q)
 
       const list = useApi(API.documents, { bank, q, limit: PAGE_SIZE, offset }, { reload: `${reload}.${retry}`, active })
@@ -934,7 +939,7 @@ window.__ModuleLoader__.load({
       )
 
       /** @type {MemoryDocument[]} */
-      const items = Array.isArray(list.data?.items) ? list.data.items : []
+      const items = Array.isArray(list.data?.items) ? list.data.items : EMPTY_ITEMS
       const rowElements = useMemo(
         () => items.map((item) => h(DocumentRow, { key: item.id, item, selected: selectedId === item.id, onOpen: setSelectedId, t })),
         [items, selectedId, t],
@@ -1219,7 +1224,7 @@ window.__ModuleLoader__.load({
       const data = request.data
       const rawFiles = data?.files
       const { files, userFiles, projectFiles } = useMemo(() => {
-        const list = Array.isArray(rawFiles) ? rawFiles : []
+        const list = Array.isArray(rawFiles) ? rawFiles : EMPTY_ITEMS
         return {
           files: list,
           userFiles: list.filter((file) => file.scope === 'user'),
@@ -1230,9 +1235,28 @@ window.__ModuleLoader__.load({
         () => (selectedPath === null ? null : files.find((file) => file.absolutePath === selectedPath) ?? null),
         [files, selectedPath],
       )
-
-      /** @param {InstructionFile} file */
-      const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t })
+      const projectRoot = typeof data?.projectRoot === 'string' ? data.projectRoot : null
+      const rowElements = useMemo(() => {
+        if (files.length === 0) return null
+        /** @param {InstructionFile} file */
+        const row = (file) => h(InstructionRow, { key: file.absolutePath, file, selected: selectedPath === file.absolutePath, onOpen: setSelectedPath, t })
+        return [
+          userFiles.length === 0
+            ? null
+            : h('div', { key: 'user', className: 'hv-group' }, h(Glyph, { name: 'folder' }), h('span', null, t('instructions.group.user'))),
+          userFiles.map(row),
+          projectFiles.length === 0
+            ? null
+            : h(
+                'div',
+                { key: 'project', className: 'hv-group' },
+                h(Glyph, { name: 'folder' }),
+                h('span', null, t('instructions.group.project')),
+                projectRoot !== null ? h('span', { className: 'hv-groupDesc', title: projectRoot }, projectRoot) : null,
+              ),
+          projectFiles.map(row),
+        ]
+      }, [files.length, userFiles, projectFiles, projectRoot, selectedPath, t])
 
       return h(
         SplitPage,
@@ -1252,20 +1276,7 @@ window.__ModuleLoader__.load({
             onRetry,
             t,
           },
-          userFiles.length === 0
-            ? null
-            : h('div', { key: 'user', className: 'hv-group' }, h(Glyph, { name: 'folder' }), h('span', null, t('instructions.group.user'))),
-          userFiles.map(row),
-          projectFiles.length === 0
-            ? null
-            : h(
-                'div',
-                { key: 'project', className: 'hv-group' },
-                h(Glyph, { name: 'folder' }),
-                h('span', null, t('instructions.group.project')),
-                typeof data?.projectRoot === 'string' ? h('span', { className: 'hv-groupDesc', title: data.projectRoot }, data.projectRoot) : null,
-              ),
-          projectFiles.map(row),
+          rowElements,
         ),
       )
     }
@@ -1301,7 +1312,8 @@ window.__ModuleLoader__.load({
     function useRefreshStatus(reload, bankBusy) {
       const [startedAt, setStartedAt] = useState(/** @type {number | null} */ (null))
       const [childBusy, setChildBusy] = useState(false)
-      const busyPaths = useRef(/** @type {Set<string>} */ (new Set()))
+      const busyPaths = useRef(/** @type {Set<string> | null} */ (null))
+      if (busyPaths.current === null) busyPaths.current = new Set()
       const startedAtRef = useRef(startedAt)
       startedAtRef.current = startedAt
       const first = useRef(reload)
@@ -1311,12 +1323,13 @@ window.__ModuleLoader__.load({
           const now = Date.now()
           startedAtRef.current = now
           setStartedAt(now)
-          setChildBusy(busyPaths.current.size > 0)
+          setChildBusy((busyPaths.current?.size ?? 0) > 0)
         }
       }, [reload])
 
       const onBusy = useCallback((/** @type {string} */ path, /** @type {boolean} */ busy) => {
         const paths = busyPaths.current
+        if (paths === null) return
         const changed = busy ? !paths.has(path) : paths.has(path)
         if (!changed) return
         if (busy) paths.add(path)
@@ -1342,7 +1355,7 @@ window.__ModuleLoader__.load({
      * sections. A plain div, not <header>: skins animate `header:has([role=tablist])`
      * as the chat workspace header, and each tab page mounts its own heading.
      */
-    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, bankInfo, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
+    const PageHeader = memo(/** @param {import('./types/ui.js').HeaderProps} props */ function PageHeader({ bank, bankItems, stats, lastWriteAt, loaded, refreshing, errors, tab, onTab, onBank, onRefresh, onSettings, showSettingsPath, instructions, onDirectory, t, panelPrefix, quickSwitch }) {
       const tabListId = React.useId()
       const tabItems = useMemo(() => {
         /** @param {string} id */
@@ -1353,7 +1366,7 @@ window.__ModuleLoader__.load({
         () => bankItems.length === 0 && bank !== null ? [{ id: bank, label: bank }] : bankItems,
         [bankItems, bank],
       )
-      const lastWrite = stats?.last_memory_write_at ?? bankInfo?.lastWriteAt
+      const lastWrite = stats?.last_memory_write_at ?? lastWriteAt
       const bankTab = BANK_TABS.has(tab)
 
       function bankIntro() {
@@ -1473,10 +1486,14 @@ window.__ModuleLoader__.load({
       }), [navigate])
       const panelPrefix = React.useId()
       const [bank, setBank] = useState(readStoredBank)
-      const [tab, setTab] = useState('memories')
       // Tabs mount on first visit and then stay mounted (hidden), so switching
-      // back keeps filters, selection, page and scroll position.
-      const [visited, setVisited] = useState(() => (/** @type {Record<string, boolean>} */ ({ memories: true })))
+      // back keeps filters, selection, page and scroll position. Keeping tab
+      // and visited in one state ensures chooseBank always reads the committed tab.
+      const [nav, setNav] = useState(() => ({
+        tab: 'memories',
+        visited: /** @type {Record<string, boolean>} */ ({ memories: true }),
+      }))
+      const { tab, visited } = nav
       const [reload, setReload] = useState(0)
       const [docRequest, setDocRequest] = useState(/** @type {Handoff | null} */ (null))
       const [memoryRequest, setMemoryRequest] = useState(/** @type {Handoff | null} */ (null))
@@ -1486,7 +1503,11 @@ window.__ModuleLoader__.load({
 
       const [directory, setDirectory] = useState(/** @type {string | null} */ (null))
       const [instructionsRetry, setInstructionsRetry] = useState(0)
-      const instructions = useApi(API.instructions, { cwd: directory ?? undefined }, { reload: `${reload}.${instructionsRetry}`, active: tab === 'instructions' })
+      const instructions = useApi(
+        API.instructions,
+        visited.instructions === true ? { cwd: directory ?? undefined } : null,
+        { reload: `${reload}.${instructionsRetry}`, active: tab === 'instructions' },
+      )
       const retryInstructions = useCallback(() => setInstructionsRetry((value) => value + 1), [])
 
       const bankTab = BANK_TABS.has(tab)
@@ -1498,21 +1519,24 @@ window.__ModuleLoader__.load({
       const banks = Array.isArray(banksRequest.data?.banks) ? banksRequest.data.banks : null
 
       const showTab = useCallback((id) => {
-        setTab(id)
-        setVisited((current) => (current[id] === true ? current : { ...current, [id]: true }))
+        setNav((current) =>
+          current.tab === id && current.visited[id] === true
+            ? current
+            : { tab: id, visited: current.visited[id] === true ? current.visited : { ...current.visited, [id]: true } },
+        )
       }, [])
 
-      const chooseBank = useCallback(
-        (value) => {
-          setBank(value)
-          setDocRequest(null)
-          setMemoryRequest(null)
-          // Bank tabs remount for the new bank; the instructions tab does not depend on it.
-          setVisited((current) => ({ [tab]: true, ...(current.instructions === true ? { instructions: true } : {}) }))
-          storeBank(value)
-        },
-        [tab],
-      )
+      const chooseBank = useCallback((value) => {
+        setBank(value)
+        setDocRequest(null)
+        setMemoryRequest(null)
+        // Bank tabs remount for the new bank; the instructions tab does not depend on it.
+        setNav((current) => ({
+          tab: current.tab,
+          visited: { [current.tab]: true, ...(current.visited.instructions === true ? { instructions: true } : {}) },
+        }))
+        storeBank(value)
+      }, [])
 
       const currentBankEntry = useMemo(
         () => (bank === null || banks === null ? null : banks.find((entry) => entry.bank_id === bank) ?? null),
@@ -1566,7 +1590,7 @@ window.__ModuleLoader__.load({
       // Counters belong to one bank: never show the previous bank's numbers.
       const overviewData = overview.data !== null && overview.data?.bank === bank ? overview.data : null
       const bankKnown = bank !== null && (banks === null || currentBankEntry !== null)
-      const bankInfo = useMemo(() => ({ lastWriteAt: currentBankEntry?.last_write_at }), [currentBankEntry?.last_write_at])
+      const lastWriteAt = currentBankEntry?.last_write_at ?? null
       const loaded = banksRequest.data !== null || banksRequest.error !== null
       const errors = useMemo(
         () => [bank === null ? null : banksRequest.error, overview.error].filter((message) => message !== null),
@@ -1605,7 +1629,7 @@ window.__ModuleLoader__.load({
             bank,
             bankItems,
             stats: overviewData?.stats ?? null,
-            bankInfo,
+            lastWriteAt,
             loaded,
             refreshing,
             errors,
@@ -1625,7 +1649,7 @@ window.__ModuleLoader__.load({
             inactive: h(PageHeader, { ...props, quickSwitch: null }),
           }
         },
-        [panelPrefix, quickSwitch, bank, bankItems, overviewData, bankInfo, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t],
+        [panelPrefix, quickSwitch, bank, bankItems, overviewData, lastWriteAt, loaded, refreshing, errors, tab, showTab, chooseBank, refresh, openSettings, showSettingsPath, headerInstructions, t],
       )
 
       const renderTab = (id) => {
@@ -1681,7 +1705,7 @@ window.__ModuleLoader__.load({
       return h(P.IconDatabaseOutlineRegular ?? fallback.Icon, { size: typeof size === 'number' && size > 0 ? size : 16 })
     }
 
-    const quick = P.Switch && createQuickControls(React, require, P.Switch, PanelIcon)
+    const quick = P.Switch && createQuickControls(React, require, P.Switch, PanelIcon, useApi)
     return createPanelPlugin(React, PanelIcon, Viewer, createSettingsPage(React, P), quick)
   },
 })

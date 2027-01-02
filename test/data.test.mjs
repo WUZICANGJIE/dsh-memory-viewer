@@ -146,10 +146,12 @@ test('inactive tabs defer refresh and returning to a current list does not refet
   assert.equal(calls.length, 2)
 })
 
-test('debounce cancels older timers and releases timers on unmount', async t => {
+test('debounce cancels older timers, skips idle timers, and releases timers on unmount', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
+  const timers = t.mock.method(globalThis, 'setTimeout')
   const hook = mountHook(({ value }) => hooks.useDebounced(value, 300), { value: '' })
   await hook.render()
+  assert.equal(timers.mock.callCount(), 0, 'mount with already-settled value schedules no timer')
   await hook.render({ value: 'a' })
   await act(() => t.mock.timers.tick(200))
   await hook.render({ value: 'ab' })
@@ -157,7 +159,11 @@ test('debounce cancels older timers and releases timers on unmount', async t => 
   assert.equal(hook.value, '')
   await act(() => t.mock.timers.tick(100))
   assert.equal(hook.value, 'ab')
+  const beforeRevert = timers.mock.callCount()
   await hook.render({ value: 'abc' })
+  await hook.render({ value: 'ab' })
+  assert.equal(timers.mock.callCount(), beforeRevert + 1, 'reverting to settled value schedules no new timer')
+  await hook.render({ value: 'abcd' })
   await hook.unmount()
   await act(() => t.mock.timers.tick(300))
   assert.equal(hook.value, 'ab')

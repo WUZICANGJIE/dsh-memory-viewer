@@ -29,7 +29,7 @@ export interface HeaderProps {
   bank: string | null
   bankItems: MenuItem[]
   stats: Stats | null
-  bankInfo: { lastWriteAt?: string | null }
+  lastWriteAt: string | null
   loaded: boolean
   refreshing: boolean
   errors: string[]

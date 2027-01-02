@@ -35,7 +35,9 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   const writes = [], visits = [], disposers = [], slots = new Map()
   const bundle = { name, installed: true, availability: 'profile', enabled: true, rows: [{ moduleName, entryId: 'hindsight' }] }
   const plugin = { moduleName, entryId: 'hindsight', enabled: true, fiberPhase: 'active' }
-  let changed, reconnect, dictionaries, extension, setInventoryAccess, generation = { id: 1 }
+  let changed, reconnect, dictionaries, extension, setInventoryAccess, whenAccessDisposed = 0, generation = { id: 1 }
+  let activeLocale = locale
+  let writable = canWrite
   const pluginManager = {
     listBundles: async () => ok([bundle]),
     listPlugins: async () => ok(bundle.enabled ? [plugin] : []),
@@ -62,7 +64,7 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   window.eval(source)
   const ctx = {
     effect: fn => disposers.push(fn()),
-    locale: { register: (_, dict) => { dictionaries = dict; return () => {} }, bind: () => key => dictionaries[locale][key] },
+    locale: { register: (_, dict) => { dictionaries = dict; return () => {} }, bind: () => key => dictionaries[activeLocale][key] },
     slots: {
       inject: (_, fn) => fn(),
       register: ({ name, id }, component) => { slots.set(name, { id, component }); return () => slots.delete(name) },
@@ -76,7 +78,7 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
         dispose?.()
         dispose = allowed ? fn() : null
       }
-      disposers.push(() => dispose?.())
+      return () => { whenAccessDisposed++; dispose?.(); dispose = null }
     } },
     remote: { pluginManager, $on: (event, fn) => {
       assert.equal(event, 'plugin-manager/changed')
@@ -92,9 +94,11 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   })
   const useRemoteAccess = action => {
     assert.equal(action, 'pluginManager/setBundleEnabled')
-    return canWrite
+    return writable
   }
-  const render = async ({ open = true, accessHook = true, draft, chipShape = true, workspaceHook = true } = {}) => act(async () => {
+  const render = async ({ open = true, accessHook = true, draft, chipShape = true, workspaceHook = true, locale: nextLocale, canWrite: nextCanWrite } = {}) => act(async () => {
+    if (nextLocale !== undefined) activeLocale = nextLocale
+    if (nextCanWrite !== undefined) writable = nextCanWrite
     const panel = open && h(slots.get('main').component, { useRemoteAccess: accessHook ? useRemoteAccess : undefined })
     const options = slots.get('conversation.hero.options')?.component
     const chip = id => h('button', { id, type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': false,
@@ -111,7 +115,12 @@ async function mount({ locale = 'en', manager = {}, canWrite = true, policy, por
   })
   await act(async () => { extension.apply(ctx) })
   await render()
-  return { slots, requests, writes, visits, bundle, plugin, pluginManager, items, render, setInventoryAccess, changed: () => changed(),
+  return { slots, requests, writes, visits, bundle, plugin, pluginManager, items, render, setInventoryAccess,
+    get whenAccessDisposed() { return whenAccessDisposed },
+    get changedSubscribed() { return changed !== null },
+    get reconnectSubscribed() { return reconnect !== null },
+    dispose: () => { for (const dispose of disposers.splice(0).reverse()) dispose?.() },
+    changed: () => changed(),
     reconnect: next => { generation = next; reconnect() } }
 }
 
@@ -341,4 +350,29 @@ test('hero skips workspace-policy requests while Hindsight is off and fetches on
   assert.equal(requests.length, 1, 'enabling Hindsight triggers one workspace-policy request')
   assert.equal(badge()?.dataset.enabled, 'false')
   assert.match(badge()?.title ?? '', /disabled for this workspace/i)
+})
+
+test('quick switch reflects locale and write-access changes on rerender and disposes all listeners via ctx.effect', async () => {
+  const host = await mount({ locale: 'en', canWrite: true })
+  assert.equal(toggle().getAttribute('aria-label'), 'Hindsight global switch')
+  assert.equal(toggle().title, 'Hindsight is on globally')
+  assert.equal(toggle().disabled, false)
+
+  await host.render({ locale: 'zh' })
+  assert.equal(toggle().getAttribute('aria-label'), 'Hindsight 总开关')
+  assert.equal(toggle().title, 'Hindsight 已全局开启')
+
+  await host.render({ canWrite: false })
+  assert.equal(toggle().disabled, true)
+  assert.match(toggle().title, /只读/)
+  await act(async () => toggle().click())
+  assert.deepEqual(host.writes, [])
+
+  assert.equal(host.changedSubscribed, true)
+  assert.equal(host.reconnectSubscribed, true)
+  await act(async () => { host.dispose() })
+  assert.equal(host.whenAccessDisposed, 1)
+  assert.equal(host.changedSubscribed, false)
+  assert.equal(host.reconnectSubscribed, false)
+  assert.equal(host.slots.has('conversation.hero.options'), false)
 })

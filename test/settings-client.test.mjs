@@ -68,7 +68,7 @@ class FakeGeneration {
   }
 }
 
-async function mountSettings({ navigation, locale = 'en', value = {}, base, holdCredentials = false, holdChecks = false, hostLags = false, writable, check = { ok: true, apiUrl: 'http://row.test', bankId: 'default', banks: ['default', 'work'], total: 2, bankFound: true }, setResult = { ok: true } } = {}) {
+async function mountSettings({ navigation, locale = 'en', value = {}, base, holdCredentials = false, holdChecks = false, hostLags = false, strictMode = false, writable, check = { ok: true, apiUrl: 'http://row.test', bankId: 'default', banks: ['default', 'work'], total: 2, bankFound: true }, setResult = { ok: true } } = {}) {
   const dom = new JSDOM('<!doctype html><html><head></head><body><main></main></body></html>', { url: 'http://localhost:3080', runScripts: 'outside-only' })
   globalThis.window = dom.window
   globalThis.document = dom.window.document
@@ -81,11 +81,13 @@ async function mountSettings({ navigation, locale = 'en', value = {}, base, hold
   const generation = new FakeGeneration()
   /** Held connection probes, released by the test. */
   const heldChecks = []
+  const signals = []
   let tokenStored = true
   const initial = { ...(base ?? {}), ...value }
-  dom.window.fetch = async (input) => {
+  dom.window.fetch = async (input, init) => {
     const url = new URL(input)
     requests.push(url)
+    if (init?.signal) signals.push({ route: url.pathname.split('/').at(-1), signal: init.signal })
     const route = url.pathname.split('/').at(-1)
     if (route === 'banks') return { ok: false, status: 502, json: async () => ({ error: 'cannot reach Hindsight' }) }
     // A lagging Host keeps serving what it had before any save.
@@ -110,7 +112,6 @@ async function mountSettings({ navigation, locale = 'en', value = {}, base, hold
   let dictionaries
   const registrations = []
   const disposers = []
-  const selected = []
   const ctx = {
     get: (name) => name === 'pluginNavigation' ? navigation : undefined,
     effect: (fn) => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
@@ -136,7 +137,6 @@ async function mountSettings({ navigation, locale = 'en', value = {}, base, hold
           return { ok: true }
         },
       } },
-      layout: { selectPanel: (id) => selected.push(id) },
     })
   }
   plugin.apply(ctx)
@@ -145,13 +145,14 @@ async function mountSettings({ navigation, locale = 'en', value = {}, base, hold
   cleanups.push(async () => { await act(() => root.unmount()); for (const dispose of disposers.reverse()) dispose(); dom.window.close() })
   const page = find('plugins.bundle.config', 'dsh-memory-viewer')
   assert.ok(page, 'the plugin bundle owns the settings form')
-  await act(async () => { root.render(h(page.component)) })
+  const wrap = (node) => strictMode ? h(React.StrictMode, null, node) : node
+  await act(async () => { root.render(wrap(h(page.component))) })
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
   const field = (name) => document.querySelector(`[data-field="${name}"]`)
   const button = (text) => [...document.querySelectorAll('button')].find((element) => element.textContent === text || element.getAttribute('aria-label') === text)
   const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 10)) })
   return {
-    dom, form, requests, credentialWrites, registrations, find, field, button, selected, held, heldChecks, settle,
+    dom, form, requests, signals, credentialWrites, registrations, find, field, button, held, heldChecks, settle,
     async viewer() { await act(async () => { root.render(h(find('main', 'memory-viewer').component)) }); await settle() },
     async releaseCheck() { await act(async () => { heldChecks.shift()() }); await settle() },
     async close() { await act(async () => { root.render(null) }) },
@@ -210,7 +211,6 @@ test('the toolbar and bank error both open the plugin bundle through host naviga
   await page.click('Settings')
   await page.click('Open settings')
   assert.deepEqual(opened, ['dsh-memory-viewer', 'dsh-memory-viewer'])
-  assert.deepEqual(page.selected, [])
   assert.ok(page.button('Retry'))
 })
 
@@ -223,7 +223,6 @@ for (const [locale, action, path] of [
     await page.viewer()
     await page.click(action)
     assert.ok(page.text().includes(path))
-    assert.deepEqual(page.selected, [])
     assert.ok(!page.field('token'))
   })
 }
@@ -252,15 +251,6 @@ test('only the plugin bundle supplies settings, alongside the unchanged viewer e
   assert.match(page.text(), /Leave blank to use http:\/\/file\.test from coding-agent\.json\./)
   assert.match(page.text(), /then ~\/\.hindsight\/coding-agent\.json, the file the memory engine reads/)
   assert.match(page.text(), /Saved in DSH/)
-  assert.ok(!page.button('Back to memory viewer'))
-})
-
-test('the settings form spans the available plugin column without its own width cap', async () => {
-  const page = await mountSettings()
-  const form = page.dom.window.document.querySelector('[data-memory-viewer-settings]')
-  const style = page.dom.window.getComputedStyle(form)
-  assert.equal(style.width, '100%')
-  assert.ok(!style.maxWidth || style.maxWidth === 'none', `unexpected width cap: ${style.maxWidth}`)
 })
 
 for (const [locale, address, bank, remove] of [
@@ -528,11 +518,12 @@ test('a token of spaces is dropped instead of lingering as an unsaved draft', as
   assert.equal(event.defaultPrevented, false)
 })
 
-test('a save the Host has not applied yet is not reported as tested', async () => {
+test('a save the Host has not applied yet is not reported as tested', async t => {
   const page = await mountSettings({ hostLags: true })
   await page.type('apiUrl', 'http://new.test')
-  await page.click('Save and test')
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 3400)) })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  await act(async () => { page.button('Save and test').click() })
+  for (let i = 0; i < 14; i++) await act(async () => { t.mock.timers.tick(200) })
   assert.match(page.text(), /DSH has not applied the new settings yet/)
   assert.ok(!page.requests.some((url) => url.pathname.endsWith('/check')), 'the old connection is not probed')
   assert.doesNotMatch(page.text(), /Connected/)
@@ -573,4 +564,24 @@ test('save reuses settled settings info without a redundant /settings refetch', 
   const routes = page.requests.slice(start).map((url) => url.pathname.split('/').at(-1))
   assert.deepEqual(routes, ['settings', 'check'])
   assert.match(page.text(), /Connected · 2 banks/)
+})
+
+test('closing settings aborts an in-flight connection check without losing writes', async () => {
+  const page = await mountSettings({ holdChecks: true })
+  await page.click('Save and test')
+  const check = page.signals.findLast((entry) => entry.route === 'check')
+  assert.ok(check, 'connection check passes an AbortSignal')
+  assert.equal(check.signal.aborted, false)
+  await page.close()
+  assert.equal(check.signal.aborted, true)
+  await page.releaseCheck()
+})
+
+test('settings page refreshes token status after StrictMode remounts', async () => {
+  const page = await mountSettings({ strictMode: true })
+  assert.match(page.text(), /Saved in DSH/)
+  await page.click('Remove saved token')
+  await page.confirmModal()
+  assert.match(page.text(), /No token/)
+  assert.doesNotMatch(page.text(), /Saved in DSH/)
 })

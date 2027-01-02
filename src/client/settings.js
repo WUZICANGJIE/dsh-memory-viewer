@@ -12,7 +12,7 @@ import { api } from './data.js'
 /** @typedef {{base: SettingsDraft, draft: SettingsDraft, revision: number | undefined, token: string}} EditorState */
 
 /** Credential reference used when the row names none (matches the Host). */
-export const DEFAULT_TOKEN_REF = 'HINDSIGHT_API_TOKEN'
+const DEFAULT_TOKEN_REF = 'HINDSIGHT_API_TOKEN'
 /** @type {(keyof SettingsDraft)[]} */
 const FIELDS = ['apiUrl', 'apiTokenEnv', 'bankId']
 
@@ -20,7 +20,7 @@ const FIELDS = ['apiUrl', 'apiTokenEnv', 'bankId']
  * @param {unknown} value
  * @returns {SettingsDraft}
  */
-export function settingsValue(value) {
+function settingsValue(value) {
   /** @param {string} field */
   const text = (field) => {
     const raw = value !== null && typeof value === 'object' ? Reflect.get(value, field) : undefined
@@ -30,20 +30,20 @@ export function settingsValue(value) {
 }
 
 /** @param {SettingsDraft} a @param {SettingsDraft} b */
-export const changedFields = (a, b) => FIELDS.filter((field) => a[field] !== b[field])
+const changedFields = (a, b) => FIELDS.filter((field) => a[field] !== b[field])
 
 /** A draft as it would be written: trimmed, without trailing URL slashes.
  * @param {SettingsDraft} draft
  * @returns {SettingsDraft}
  */
-export function normalizeDraft(draft) {
+function normalizeDraft(draft) {
   return { apiUrl: draft.apiUrl.trim().replace(/\/+$/, ''), apiTokenEnv: draft.apiTokenEnv.trim() || DEFAULT_TOKEN_REF, bankId: draft.bankId.trim() }
 }
 
 /** Empty means "follow the environment and coding-agent.json". Paths are allowed for a proxied server.
  * @param {string} text
  */
-export function validUrl(text) {
+function validUrl(text) {
   if (text === '') return true
   if (/[\s\\]/.test(text)) return false
   try {
@@ -54,16 +54,16 @@ export function validUrl(text) {
   }
 }
 /** @param {string} text */
-export const validRef = (text) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)
+const validRef = (text) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(text)
 /** Bank ids become one path segment upstream; the Host rejects dot segments too.
  * @param {string} text
  */
-export const validBank = (text) => text === '' || (text !== '.' && text !== '..' && text.length <= 256 && !/[\u0000-\u001f\u007f]/.test(text))
+const validBank = (text) => text === '' || (text !== '.' && text !== '..' && text.length <= 256 && !/[\u0000-\u001f\u007f]/.test(text))
 /** One token that can travel in an HTTP header: visible Latin-1 only (no spaces or
  * control characters), and not a pasted `NAME=value` assignment.
  * @param {string} text
  */
-export const validToken = (text) => text === '' || (/^[\u0021-\u007e\u0080-\u00ff]{1,8192}$/.test(text) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text))
+const validToken = (text) => text === '' || (/^[\u0021-\u007e\u0080-\u00ff]{1,8192}$/.test(text) && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(text))
 
 /**
  * Field operations for the changed fields. An emptied field (or the default
@@ -74,7 +74,7 @@ export const validToken = (text) => text === '' || (/^[\u0021-\u007e\u0080-\u00f
  * @param {SettingsDraft} next
  * @param {unknown} [inherited] - the form snapshot's composition layer.
  */
-export function settingsOps(base, next, inherited) {
+function settingsOps(base, next, inherited) {
   /** @param {string} field */
   const lower = (field) => {
     const raw = inherited !== null && typeof inherited === 'object' ? Reflect.get(inherited, field) : undefined
@@ -134,22 +134,38 @@ export function createDraftMemory() {
   }
 }
 
+/** Wait up to `ms`, resolving immediately and clearing the timer if `signal` aborts.
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ * @returns {Promise<void>}
+ */
+function waitMs(ms, signal) {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => { clearTimeout(timer); resolve(undefined) }
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(undefined) }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 /**
  * Wait (briefly) until the Host serves the values just written, so the test
  * probes the new connection.
  * @param {SettingsDraft} expected
  * @param {() => boolean} active
+ * @param {AbortSignal} [signal]
  * @returns {Promise<SettingsInfo | null>} the Host's description once it serves them, else null.
  */
-async function settledInfo(expected, active) {
-  for (let attempt = 0; attempt < 15 && active(); attempt++) {
+async function settledInfo(expected, active, signal) {
+  for (let attempt = 0; attempt < 15 && active() && !signal?.aborted; attempt++) {
     try {
-      const info = /** @type {SettingsInfo} */ (await api(ROUTES.settings))
+      const info = /** @type {SettingsInfo} */ (await api(ROUTES.settings, undefined, signal))
       if (changedFields(settingsValue(info.values), expected).length === 0) return info
     } catch {
       // Keep waiting; a timeout is reported as "not applied yet".
     }
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    if (attempt === 14 || !active() || signal?.aborted) break
+    await waitMs(200, signal)
   }
   return null
 }
@@ -167,7 +183,7 @@ export function createSettingsPage(React, P) {
   /**
    * @param {{t: Translate, info: SettingsInfo, form: ConfigForm, credentials: CredentialWriter | null,
    *   memory: DraftMemory | null, namespace: string, current: () => boolean,
-   *   reloadInfo: (next?: SettingsInfo) => Promise<SettingsInfo | null>}} props
+   *   reloadInfo: (next?: SettingsInfo, signal?: AbortSignal) => Promise<SettingsInfo | null>}} props
    */
   function Editor({ t, info, form, credentials, memory, namespace, current, reloadInfo }) {
     // The Host form is a class instance: keep its methods bound.
@@ -176,11 +192,15 @@ export function createSettingsPage(React, P) {
     const snapshot = useSyncExternalStore(subscribe, getSnapshot)
     // Values and their revision must come from the same accepted snapshot.
     const [restored] = useState(() => /** @type {EditorState | undefined} */ (memory?.get(namespace)))
-    const [editor, setEditor] = useState(/** @returns {EditorState} */ () => restored ?? {
-      base: settingsValue(snapshot.value), draft: settingsValue(snapshot.value), revision: snapshot.revision, token: '',
+    const [editor, setEditor] = useState(/** @returns {EditorState} */ () => {
+      if (restored) return restored
+      const initial = settingsValue(snapshot.value)
+      return { base: initial, draft: initial, revision: snapshot.revision, token: '' }
     })
     const editorRef = useRef(editor)
     const alive = useRef(true)
+    const abortRef = useRef(/** @type {AbortController | null} */ (null))
+    if (abortRef.current === null) abortRef.current = new AbortController()
     const locked = useRef(false)
     const section = useRef(/** @type {HTMLElement | null} */ (null))
     const advanced = useRef(/** @type {HTMLDetailsElement | null} */ (null))
@@ -217,7 +237,11 @@ export function createSettingsPage(React, P) {
     }
     useLayoutEffect(() => {
       alive.current = true
-      return () => { alive.current = false }
+      if (abortRef.current === null || abortRef.current.signal.aborted) abortRef.current = new AbortController()
+      return () => {
+        alive.current = false
+        abortRef.current?.abort()
+      }
     }, [])
 
     const dirty = isDirty(editor)
@@ -229,7 +253,7 @@ export function createSettingsPage(React, P) {
       if (dirty || busy !== '' || snapshot.status !== 'ready' || snapshot.revision === editorRef.current.revision) return
       const value = settingsValue(snapshot.value)
       update({ base: value, draft: value, revision: snapshot.revision, token: '' })
-      reloadInfo()
+      reloadInfo(undefined, abortRef.current?.signal)
     }, [snapshot, dirty, busy])
 
     const reset = () => {
@@ -259,7 +283,7 @@ export function createSettingsPage(React, P) {
       setBusy('test')
       setResult((previous) => ({ ...previous, check: 'testing' }))
       try {
-        const outcome = /** @type {CheckResult} */ (await api(ROUTES.check))
+        const outcome = /** @type {CheckResult} */ (await api(ROUTES.check, undefined, abortRef.current?.signal))
         if (!active()) return
         if (fresh && !fresh(outcome)) {
           setResult((previous) => ({ ...previous, check: undefined }))
@@ -372,12 +396,13 @@ export function createSettingsPage(React, P) {
         })
         // The writes are done and out of the queue; the test only reads.
         if (!written || saved === null) return
-        const served = await settledInfo(saved, active)
+        const signal = abortRef.current?.signal
+        const served = await settledInfo(saved, active, signal)
         if (!active()) return
         if (served === null) { setNotice('notApplied'); return }
         // Only reuse `served` if no other editor started a write or token removal meanwhile.
         const uncontested = (memory?.started(namespace) ?? 0) === mark
-        await reloadInfo(uncontested ? served : undefined)
+        await reloadInfo(uncontested ? served : undefined, signal)
         if (!active()) return
         // Report only a test of this save: same served connection, no write since.
         await check((outcome) => (memory?.started(namespace) ?? 0) === mark &&
@@ -412,7 +437,7 @@ export function createSettingsPage(React, P) {
         })
         if (!removed || !active()) return
         setResult({ token: 'removed' })
-        await reloadInfo()
+        await reloadInfo(undefined, abortRef.current?.signal)
       } catch {
         if (active()) setNotice('removeFailed')
       } finally {
@@ -456,7 +481,8 @@ export function createSettingsPage(React, P) {
     const checkError = checkResult === 'failed' || (typeof checkResult === 'object' && !checkResult.ok)
     const resultError = checkError || result?.token === 'failed'
     const datalistId = `${prefix}-banks`
-    const diff = changedFields(editor.base, settingsValue(snapshot.value))
+    const latest = settingsValue(snapshot.value)
+    const diff = changedFields(editor.base, latest)
 
     /** @param {'done' | 'error' | 'warning' | 'ongoing'} state @param {string} text */
     const resultLine = (state, text) => h('p', { className: `hv-result-${state}` },
@@ -486,7 +512,7 @@ export function createSettingsPage(React, P) {
             h('p', null, t('settings.conflict')),
             diff.length > 0 ? h('dl', { className: 'hv-settings-diff' }, diff.map((name) => h(React.Fragment, { key: name },
               h('dt', null, t(`settings.field.${name}`)),
-              h('dd', null, `${t('settings.latest')}: ${settingsValue(snapshot.value)[name] || '—'}`, h('br'), `${t('settings.mine')}: ${editor.draft[name] || '—'}`)))) : null,
+              h('dd', null, `${t('settings.latest')}: ${latest[name] || '—'}`, h('br'), `${t('settings.mine')}: ${editor.draft[name] || '—'}`)))) : null,
             h('div', { className: 'hv-settings-noticeActions' }, button(t('settings.reload'), () => setConfirm('reload')), button(t('settings.rebase'), rebase))) : null,
           notice !== '' && notice !== 'conflict'
             ? h('p', { role: notice === 'restored' ? 'status' : 'alert', className: 'hv-settings-notice' }, t(`settings.notice.${notice}`))
@@ -563,12 +589,13 @@ export function createSettingsPage(React, P) {
     useEffect(() => {
       if (!pending) return
       let live = true
+      const controller = new AbortController()
       // The description was read before those writes: read it again, then
       // open the editor unless more writes were queued meanwhile.
-      pending.then(() => props.reloadInfo()).then(() => {
+      pending.then(() => live ? props.reloadInfo(undefined, controller.signal) : null).then(() => {
         if (live) setPending(props.memory?.pending(props.namespace))
       })
-      return () => { live = false }
+      return () => { live = false; controller.abort() }
     }, [pending])
     if (pending) {
       return h('div', { className: 'hv-settings', role: 'status' }, h('p', null, props.t('settings.saving')))
@@ -607,14 +634,17 @@ export function createSettingsPage(React, P) {
     const [state, setState] = useState(/** @type {{info?: SettingsInfo, error?: boolean}} */ ({}))
     const [attempt, setAttempt] = useState(0)
     const mounted = useRef(true)
-    useEffect(() => () => { mounted.current = false }, [])
-    const reloadInfo = useCallback(async (/** @type {SettingsInfo} */ next) => {
+    useEffect(() => {
+      mounted.current = true
+      return () => { mounted.current = false }
+    }, [])
+    const reloadInfo = useCallback(async (/** @type {SettingsInfo | undefined} */ next, /** @type {AbortSignal | undefined} */ signal) => {
       if (next !== undefined) {
         if (mounted.current && current()) setState({ info: next })
         return next
       }
       try {
-        const info = /** @type {SettingsInfo} */ (await api(ROUTES.settings))
+        const info = /** @type {SettingsInfo} */ (await api(ROUTES.settings, undefined, signal))
         if (mounted.current && current()) setState({ info })
         return info
       } catch {
@@ -623,12 +653,13 @@ export function createSettingsPage(React, P) {
     }, [current])
     useEffect(() => {
       let live = true
+      const controller = new AbortController()
       setState({})
-      api(ROUTES.settings).then(
+      api(ROUTES.settings, undefined, controller.signal).then(
         (info) => { if (live && current()) setState({ info: /** @type {SettingsInfo} */ (info) }) },
-        () => { if (live && current()) setState({ error: true }) },
+        () => { if (live && current() && !controller.signal.aborted) setState({ error: true }) },
       )
-      return () => { live = false }
+      return () => { live = false; controller.abort() }
     }, [attempt])
     if (!state.info) {
       return h('div', { className: 'hv-settings', role: state.error ? 'alert' : 'status' },

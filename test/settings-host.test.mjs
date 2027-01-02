@@ -147,7 +147,7 @@ test('upstream and transport error text is scrubbed of the token', async (t) => 
   assert.match(response.body.error, /\[redacted\]/)
 })
 
-test('settings route resolves and describes credentials concurrently', async (t) => {
+test('settings route resolves and describes credentials concurrently with one service lookup', async (t) => {
   await configFile(t, { apiUrl: 'http://file.test' })
   const describeStarted = Promise.withResolvers()
   const resolveStarted = Promise.withResolvers()
@@ -163,9 +163,35 @@ test('settings route resolves and describes credentials concurrently', async (t)
       return { configured: true, writable: true, source: 'file' }
     },
   }
-  const host = mount(Config({}), { credentials })
+  let lookups = 0
+  const host = mount(Config({}), { get credentials() { lookups++; return credentials } })
   const { status, body } = await host.request('settings')
   assert.equal(status, 200)
+  assert.equal(lookups, 1)
   assert.equal(body.effective.sources.apiToken, 'credential')
   assert.equal(body.token.configured, true)
+})
+
+test('settings route looks up credentials once even when the service is missing or throws', async (t) => {
+  await configFile(t, { apiUrl: 'http://file.test' })
+  const warn = t.mock.method(console, 'warn', () => {})
+
+  let missingLookups = 0
+  const missingHost = mount(Config({}), { get credentials() { missingLookups++; return undefined } })
+  const missing = await missingHost.request('settings')
+  assert.equal(missing.status, 200)
+  assert.equal(missing.body.credentials, false)
+  assert.equal(missingLookups, 1)
+  assert.equal(warn.mock.callCount(), 0)
+
+  let failingLookups = 0
+  const failingHost = mount(Config({}), { get credentials() { failingLookups++; throw new Error('service down') } })
+  const failing = await failingHost.request('settings')
+  assert.equal(failing.status, 200)
+  assert.equal(failing.body.credentials, false)
+  assert.equal(failing.body.token.writable, false)
+  assert.equal(failingLookups, 1)
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments), [
+    ['[memory-viewer] purpose=settings stage=credentials code=lookup'],
+  ])
 })

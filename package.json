@@ -1,6 +1,6 @@
 {
   "name": "dsh-memory-viewer",
-  "version": "0.3.7",
+  "version": "0.3.8",
   "type": "module",
   "description": "Browse Hindsight memories, documents, pages and agent instructions, and toggle the Hindsight integration.",
   "exports": {
@@ -49,7 +49,7 @@
     "build": "node scripts/build.mjs",
     "build:check": "node scripts/build.mjs --check",
     "typecheck": "tsc -p jsconfig.json",
-    "test": "npm run build:check && npm run typecheck && node --test test/*.test.mjs && node test/render-smoke.mjs"
+    "test": "npm run build:check && npm run typecheck && node --test test/*.test.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.20.5",

@@ -30,7 +30,6 @@ export interface Primitives {
   IconFolderCloseRegular?: Icon
   IconDeliverDocRegular?: Icon
   IconListPenOutlineRegular?: Icon
-  IconWarningOutlineRegular?: Icon
   IconSettingsOutlineRegular?: Icon
 }
 export interface HostRequire {
